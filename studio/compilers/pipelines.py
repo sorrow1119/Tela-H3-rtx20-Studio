@@ -112,6 +112,81 @@ class _CompilerRuntimeContext:
     raw_doc_caps: dict[str, Any] | None
 
 
+# wawo v0.4.27 is intentionally driven from the legacy package layout. Keep
+# this list limited to switches absent from the live `render --help` probe;
+# `--window-frames` is deliberately not listed because this wawo binary accepts
+# it and uses it for long clips.
+_WAWO_UNSUPPORTED_RENDER_FLAGS = {
+    "--spark", "--spark-tau", "--spark-warmup", "--spark-min-rows", "--spark-topk",
+    "--spark-reblock-reuse", "--gpu-limit", "--text-encoder", "--video-vae",
+    "--video-vae-decode", "--audio-vae", "--ram-budget", "--spill-dir",
+    "--upscaler", "--latent-upscaler", "--controlnet", "--control", "--dial",
+    "--guidance", "--slg", "--refiner-residency", "--metadata", "--stop-after-step",
+    "--resume-step", "--step-cache", "--step-cache-thresh", "--encode-cache",
+    "--reuse-blocks", "--refiner", "--refiner-steps", "--refiner-strength",
+}
+_WAWO_WINDOW_FLAGS = {"--window-frames", "--window-overlap", "--window-rope", "--window-blend"}
+
+
+def _wawo_tokenizer_path(tela_exe: Path | str | None = None) -> str:
+    """Return an absolute tokenizer directory only after required files exist."""
+    exe = Path(tela_exe or TELA_EXE).expanduser()
+    try:
+        exe = exe.resolve()
+    except OSError:
+        exe = Path(exe)
+    candidates = (
+        exe.parent / "qwen2-tokenizer",
+        exe.parent.parent / "assets" / "qwen2-tokenizer",
+    )
+    for candidate in candidates:
+        if candidate.is_dir() and all((candidate / name).is_file() for name in ("vocab.json", "merges.txt")):
+            return str(candidate.resolve())
+    return ""
+
+
+def _filter_wawo_extra_tokens(tokens: list[str], tela_caps: dict[str, Any]) -> list[str]:
+    """Drop only known 0.5.x-only switches; preserve supported window flags."""
+    if not tela_caps.get("legacy_wawo_sm75"):
+        return list(tokens)
+    supported = {str(x).lower() for x in (tela_caps.get("supported_flags") or [])}
+    out: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = str(tokens[i])
+        low = tok.lower()
+        unsupported = low in _WAWO_UNSUPPORTED_RENDER_FLAGS
+        if low in _WAWO_WINDOW_FLAGS and supported and low not in supported:
+            unsupported = True
+        if unsupported:
+            i += 1
+            if i < len(tokens) and not str(tokens[i]).startswith("--"):
+                i += 1
+            continue
+        out.append(tok)
+        i += 1
+    return out
+
+
+def _add_wawo_tokenizer(cmd: list[str], tela_caps: dict[str, Any], tela_exe: Path | str | None = None) -> list[str]:
+    """Add the explicit tokenizer path required by the wawo package layout."""
+    if not tela_caps.get("legacy_wawo_sm75") or "--tokenizer" in cmd:
+        return cmd
+    tokenizer = _wawo_tokenizer_path(tela_exe)
+    if not tokenizer:
+        return cmd
+    try:
+        render_idx = cmd.index("render")
+    except ValueError:
+        return cmd
+    return cmd[: render_idx + 1] + ["--tokenizer", tokenizer] + cmd[render_idx + 1 :]
+
+
+def _normalize_wawo_render_cmd(cmd: list[str], tela_caps: dict[str, Any], tela_exe: Path | str | None = None) -> list[str]:
+    filtered = _filter_wawo_extra_tokens(cmd, tela_caps)
+    return _add_wawo_tokenizer(filtered, tela_caps, tela_exe)
+
+
 def _build_compiler_context(
     cfg: dict[str, Any],
     doc: dict[str, Any],
@@ -1641,7 +1716,7 @@ def compile_video_plan(
             ):
                 cmd += ["--ref", rspec]
 
-    extra_tokens = parse_extra_cli_args(req.extra_args)
+    extra_tokens = _filter_wawo_extra_tokens(parse_extra_cli_args(req.extra_args), tela_caps_vid)
     conflicts.extend(_audit_extra_cli_args(extra_tokens, gpu_cc, tela_version=tela_ver))
     if extend_spec:
         cmd += ["--extend", extend_spec]
@@ -1752,6 +1827,7 @@ def compile_video_plan(
     )
     cmd += v0521_flags_vid
     cmd += extra_tokens
+    cmd = _normalize_wawo_render_cmd(cmd, tela_caps_vid, tela_exe)
     vid_preview_val = resolve_preview_cli_value(cfg, scan_vid, tela_caps_vid)
     if "--preview" not in cmd:
         cmd += ["--preview", vid_preview_val]
@@ -2545,7 +2621,7 @@ def compile_swap_plan(
     ):
         cmd += ["--window-frames", str(ceil_h3_window_frames(frames))]
 
-    extra_tokens = parse_extra_cli_args(req.extra_args)
+    extra_tokens = _filter_wawo_extra_tokens(parse_extra_cli_args(req.extra_args), tela_caps_swap)
     conflicts.extend(_audit_extra_cli_args(extra_tokens, gpu_cc, tela_version=tela_ver))
     upscaler_spec, upscaler_fam = _resolve_req_upscaler(
         req,
@@ -2638,6 +2714,7 @@ def compile_swap_plan(
     )
     cmd += v0521_flags_sw
     cmd += extra_tokens
+    cmd = _normalize_wawo_render_cmd(cmd, tela_caps_swap, tela_exe)
     swap_preview_val = resolve_preview_cli_value(cfg, scan_rm, tela_caps_swap)
     if "--preview" not in cmd:
         cmd += ["--preview", swap_preview_val]
@@ -2935,7 +3012,7 @@ def compile_image_plan(
     cli_img_vvae = _resolve_effective_video_vae_cli(scan_img, models_dir)
     cli_img_avae = _resolve_nested_catalog_vae(scan_img, "audio_vae_fp32", models_dir)
 
-    extra_tokens = parse_extra_cli_args(req.extra_args)
+    extra_tokens = _filter_wawo_extra_tokens(parse_extra_cli_args(req.extra_args), tela_caps_img)
     flags = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
         final_ckpt,
         final_lora,
@@ -3050,6 +3127,7 @@ def compile_image_plan(
     )
     cmd += v0521_flags_img
     cmd += extra_tokens
+    cmd = _normalize_wawo_render_cmd(cmd, tela_caps_img, tela_exe)
     if "--preview" not in cmd:
         cmd += ["--preview", resolve_preview_cli_value(cfg, scan_img, tela_caps_img, is_image=True)]
     cmd += ["--prompt", prompt_arg, "-o", out_path_str]

@@ -25,6 +25,8 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "ms_path": None,
         "hf_repo": "sfumato-ai/MiniMax-H3-INT4",
         "hf_path": "text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors",
+        "legacy_sm75_incompatible": True,
+        "incompatible_reason": "wawo tela v0.4.27 RTX20xx/sm_75 requires the INT8 ConvRot text encoder",
     },
     {
         "id": "qwen3vl_nvfp4_awq",
@@ -775,7 +777,11 @@ def build_bundle_model_ids(precision: str, playstyles: list[str], gpu_cc: int = 
     if prec not in ("nvfp4", "int4", "int8"):
         prec = "nvfp4" if gpu_cc >= 120 else "int4"
 
-    if prec == "nvfp4":
+    if gpu_cc == 75:
+        # wawo's v0.4.27 sm_75 port accepts the INT8 ConvRot encoder and
+        # rejects the official INT4 encoder even when DiT remains INT4.
+        text_enc_id = "qwen3vl_int8"
+    elif prec == "nvfp4":
         text_enc_id = "qwen3vl_nvfp4_awq"
     elif prec == "int4":
         text_enc_id = "qwen3vl_int4"

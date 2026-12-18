@@ -525,25 +525,29 @@ def select_quant_and_lora_flags(
         dq = "nvfp4" if is_nvfp4 and gpu_cc >= 120 else "w4a8"
     flags += ["--quant", f"dit={dq}"]
 
-    # 1b. Explicit model paths MUST come before `--quant vae-video-dec=...`:
+    legacy_wawo_sm75 = bool(tela_caps and tela_caps.get("legacy_wawo_sm75"))
+
+    # 1b. Explicit model paths MUST come before `--quant vae-video-dec=...`.
+    # wawo v0.4.27 resolves its VAE stack by model name/root and does not
+    # expose the newer --video-vae/--video-vae-decode/--audio-vae switches.
     # h3/options.cpp resets video_vae_decode to the bare int8 filename when the quant
     # flag is parsed while no explicit --video-vae-decode was seen yet (and an
     # --video-vae-decode appearing AFTER `--quant vae-video-dec=int4` downgrades the
     # precision back to int8), so nested/custom VAE paths only survive if emitted first.
     eff_te = (cli_text_encoder or (text_encoder if text_encoder and text_encoder.strip() not in ("", "auto") else "")).strip()
-    if eff_te:
+    if eff_te and not legacy_wawo_sm75:
         flags += ["--text-encoder", eff_te]
     vdq = (vae_dec_quant or "auto").strip().lower()
-    if cli_video_vae:
+    if cli_video_vae and not legacy_wawo_sm75:
         flags += ["--video-vae", cli_video_vae]
     eff_dec_cli = (
         str(cli_video_vae_decode).strip()
         if cli_video_vae_decode is not None
         else ("" if (vdq == "fp16" and "int8" in cli_video_vae.lower()) else cli_video_vae)
     )
-    if eff_dec_cli:
+    if eff_dec_cli and not legacy_wawo_sm75:
         flags += ["--video-vae-decode", eff_dec_cli]
-    if cli_audio_vae:
+    if cli_audio_vae and not legacy_wawo_sm75:
         flags += ["--audio-vae", cli_audio_vae]
 
     # 2. Video VAE quantization (v0.4.21..v0.5.22: vae-video-enc=int8|fp16, vae-video-dec=int8|int8:bf16|int4|fp16)
@@ -578,7 +582,7 @@ def select_quant_and_lora_flags(
         flags += ["--quant", f"text={eff_tq}"]
 
     lim = app_attr("_normalize_gpu_limit", _normalize_gpu_limit)(gpu_limit)
-    if lim >= 10:
+    if lim >= 10 and (tela_caps is None or tela_caps.get("gpu_limit", True)):
         flags += ["--gpu-limit", f"{lim}%"]
 
     cg = (cuda_graph or "auto").strip().lower()
@@ -615,7 +619,8 @@ def select_quant_and_lora_flags(
 
     # 4. Spark sparse attention (must be explicit because --checkpoint skips presets/default.txt!)
     sm = (spark_mode or "auto").strip().lower()
-    if is_video:
+    spark_supported = tela_caps is None or tela_caps.get("spark", True)
+    if is_video and spark_supported:
         if sm == "off":
             flags += ["--spark", "off"]
         elif sm == "on" or (sm == "auto" and (is_remake or vram_policy != "quality")):
@@ -632,9 +637,9 @@ def select_quant_and_lora_flags(
                 tela_caps is None or tela_caps.get("spark_reblock_reuse")
             ):
                 flags += ["--spark-reblock-reuse", "off"]
-    elif sm == "on":
+    elif spark_supported and sm == "on":
         flags += ["--spark", "on"]
-    elif sm == "off":
+    elif spark_supported and sm == "off":
         flags += ["--spark", "off"]
 
     # 5. Step cache (TeaCache / Taylor / Reuse)

@@ -485,7 +485,28 @@ def _probe_tela_doctor_json(
         env["TELA_MODELS"] = cli_models_dir
     if not comfyui_fallback:
         env["COMFYUI_MODELS"] = "off"
+    else:
+        # wawo v0.4.27 searches one read-only COMFYUI root; use Studio's
+        # configured shared root so the video/audio VAEs stay outside the
+        # writable primary model directory.
+        try:
+            cfg_file = app_attr("CONFIG_FILE", DEFAULT_CONTEXT.CONFIG_FILE)
+            if cfg_file.is_file():
+                saved = json.loads(read_text_fn(cfg_file))
+                extra = saved.get("extra_models_dirs") if isinstance(saved, dict) else []
+                if isinstance(extra, list) and extra:
+                    env["COMFYUI_MODELS"] = str(extra[0]).strip().strip('"')
+        except Exception:
+            pass
     try:
+        try:
+            cfg_file = app_attr("CONFIG_FILE", DEFAULT_CONTEXT.CONFIG_FILE)
+            saved_cfg = json.loads(read_text_fn(cfg_file)) if cfg_file.is_file() else {}
+            link_fn = app_attr("ensure_legacy_wawo_model_links", None)
+            if link_fn and isinstance(saved_cfg, dict):
+                link_fn(saved_cfg)
+        except Exception:
+            pass
         proc = sub.run(
             cmd,
             cwd=str(bin_dir),
@@ -957,6 +978,12 @@ def tela_version_at_least(ver: str, min_ver: tuple[int, int, int]) -> bool:
     return True if parsed is None else parsed >= min_ver
 
 
+def _is_legacy_wawo_sm75(tela_version: str) -> bool:
+    """Recognizes wawo's v0.4.27 RTX20xx/sm_75 build as a supported backend."""
+    parsed = app_attr("parse_semver", parse_semver)(tela_version)
+    return parsed == (0, 4, 27)
+
+
 def _is_gpu_cc_supported(
     cc: int,
     *,
@@ -966,6 +993,8 @@ def _is_gpu_cc_supported(
     if cc <= 0 or cc >= 86:
         return True
     if cc >= 75:
+        if app_attr("_is_legacy_wawo_sm75", _is_legacy_wawo_sm75)(tela_version):
+            return True
         if isinstance(tela_caps, dict) and "turing_sm75" in tela_caps:
             return bool(tela_caps["turing_sm75"])
         return app_attr("tela_version_at_least", tela_version_at_least)(tela_version, (0, 5, 20))
@@ -999,6 +1028,7 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "text_w4a16": False,
         "preview_taeh3": False,
         "quantize_v2_mixed": False,
+        "supported_flags": [],
     }
     tela_exe = app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE)
     bin_dir = app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)
@@ -1064,6 +1094,7 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "dial": "--dial" in help_txt,
         "ref_match_max": ":max" in help_txt,
         "ref_prompt_only": ":prompt" in help_txt,
+        "spark": "--spark" in help_txt,
         "spark_reblock_reuse": "--spark-reblock-reuse" in help_txt,
         "dub": "--dub" in help_txt,
         "extend": "--extend" in help_txt,
@@ -1071,9 +1102,7 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "slg": "--slg" in help_txt,
         "refiner_residency": "--refiner-residency" in help_txt,
         "metadata": "--metadata" in help_txt,
-        "vae_video_dec_fp16": ("vae-video-dec=int8|int8:bf16|int4|fp16" in help_txt) or (
-            "vae-video-dec" in help_txt and "fp16" in help_txt
-        ),
+        "vae_video_dec_fp16": bool(re.search(r"vae-video-dec[^\n]*fp16", help_txt)),
         "text_w4a16": "w4a16" in help_txt,
         "preview_taeh3": (":fps=" in help_txt) or ("taeh3" in help_txt),
         "quantize_v2_mixed": (
@@ -1082,6 +1111,7 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
             or "--keep-int8-blocks" in q_help_txt
             or "--av-lambda" in q_help_txt
         ),
+        "supported_flags": sorted(set(re.findall(r"--[a-z0-9-]+", help_txt))),
     }
     with caps_lock:
         caps_cache["sig"] = sig
@@ -1099,6 +1129,7 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
     parsed = parse_sv(ver)
     rec = parse_sv(rec_ver) or (0, 5, 1)
     best = parse_sv(best_ver) or rec
+    legacy_wawo_sm75 = app_attr("_is_legacy_wawo_sm75", _is_legacy_wawo_sm75)(ver)
     cli_caps = probe_cli_fn() if probe_cli else {
         "upscaler": False,
         "ram_budget": False,
@@ -1137,7 +1168,7 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "viggle_remake": ver_at_least(ver, (0, 4, 19)),
         "text_4bit": ver_at_least(ver, (0, 4, 22)),
         "window_warmup": ver_at_least(ver, (0, 4, 23)),
-        "gpu_limit": ver_at_least(ver, (0, 4, 25)),
+        "gpu_limit": bool(cli_caps.get("gpu_limit")) if probe_cli else ver_at_least(ver, (0, 4, 25)),
         "multi_video_ref": ver_at_least(ver, (0, 5, 0)),
         "inpaint": ver_at_least(ver, (0, 5, 0)),
         "refmod": ver_at_least(ver, (0, 5, 0)),
@@ -1169,8 +1200,10 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "dial": bool(cli_caps.get("dial") or ver_0520),
         "ref_match_max": bool(cli_caps.get("ref_match_max") or ver_0520),
         "ref_prompt_only": bool(cli_caps.get("ref_prompt_only") or ver_0520),
+        "spark": bool(cli_caps.get("spark") or (ver_0520 and not legacy_wawo_sm75)),
         "spark_reblock_reuse": bool(cli_caps.get("spark_reblock_reuse") or ver_0520),
-        "turing_sm75": bool(ver_0520),
+        "turing_sm75": bool(legacy_wawo_sm75 or ver_0520),
+        "legacy_wawo_sm75": bool(legacy_wawo_sm75),
         "shots_upscaler_fixed": bool(ver_0520),
         "dub": bool(cli_caps.get("dub") or ver_0521),
         "extend": bool(cli_caps.get("extend") or ver_0521),
@@ -1185,8 +1218,8 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "quantize_v2_mixed": bool(cli_caps.get("quantize_v2_mixed") or ver_0522),
         "recommended_version": rec_ver,
         "best_version": best_ver,
-        "needs_upgrade": parsed is not None and parsed < rec,
-        "recommend_upgrade_best": parsed is not None and parsed < best,
+        "needs_upgrade": bool(parsed is not None and parsed < rec and not legacy_wawo_sm75),
+        "recommend_upgrade_best": bool(parsed is not None and parsed < best and not legacy_wawo_sm75),
     }
 
 
@@ -1389,6 +1422,7 @@ __all__ = [
     "_invalidate_gpu_caches",
     "_is_dir_in_windows_user_path",
     "_is_gpu_cc_supported",
+    "_is_legacy_wawo_sm75",
     "_normalize_win_path_entry",
     "_parse_compute_cap",
     "_parse_vram_budget_gb",

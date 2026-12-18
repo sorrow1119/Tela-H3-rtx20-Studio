@@ -134,6 +134,27 @@ from studio.updater import (
 # ==============================================================================
 # Tela Studio Self-Updater & Compatible Tela Engine Metadata
 # ==============================================================================
+def _evaluate_tela_compatibility_for_backend(
+    local_version: str,
+    tela_exists: bool,
+    *,
+    min_tela_version: str,
+    best_tela_version: str,
+) -> dict[str, Any]:
+    """Expose the wawo sm_75 port as compatible without changing protected updater code."""
+    result = evaluate_tela_compatibility(
+        local_version,
+        tela_exists,
+        min_tela_version=min_tela_version,
+        best_tela_version=best_tela_version,
+    )
+    normalized = str(local_version or "").strip().lower().lstrip("v")
+    if tela_exists and normalized == "0.4.27":
+        result["status"] = "optimal"
+        result["summary"] = "wawo tela v0.4.27 RTX20xx/sm_75 backend is enabled for this Studio instance."
+    return result
+
+
 def _build_update_local_meta(cfg: dict[str, Any], doctor: dict[str, Any] | None = None) -> dict[str, Any]:
     root_dir = Path(app_attr("ROOT_DIR", ROOT_DIR))
     tela_exe = Path(app_attr("TELA_EXE", TELA_EXE))
@@ -163,7 +184,7 @@ def _build_update_local_meta(cfg: dict[str, Any], doctor: dict[str, Any] | None 
         if (cached and cached.get("update_available"))
         else best_tela
     )
-    tela_compat = evaluate_tela_compatibility(
+    tela_compat = _evaluate_tela_compatibility_for_backend(
         str(local_tela or ""),
         bool(tela_exists),
         min_tela_version=min_tela,
@@ -230,7 +251,7 @@ def _enrich_update_check_response(
         res["block_reason"] = ""
     res["pending_apply"] = get_update_paths(root_dir)["pending_file"].is_file()
     res["backups"] = list_backups(root_dir)
-    res["tela_compat"] = evaluate_tela_compatibility(
+    res["tela_compat"] = _evaluate_tela_compatibility_for_backend(
         local_tela,
         tela_exists,
         min_tela_version=min_tela,

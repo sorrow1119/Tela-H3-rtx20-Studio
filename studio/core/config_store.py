@@ -413,7 +413,54 @@ def _tela_runtime_env(cfg: dict[str, Any]) -> dict[str, str]:
         env["TELA_MODELS"] = short_fn(models_dir_env) or models_dir_env
     if not bool(cfg.get("comfyui_fallback", True)):
         env["COMFYUI_MODELS"] = "off"
+    else:
+        extra = cfg.get("extra_models_dirs") if isinstance(cfg, dict) else []
+        if isinstance(extra, list):
+            for item in extra:
+                shared = str(item or "").strip().strip('"')
+                if shared and Path(shared).is_dir():
+                    env["COMFYUI_MODELS"] = shared
+                    break
     return env
+
+
+def ensure_legacy_wawo_model_links(cfg: dict[str, Any]) -> list[str]:
+    """Expose shared VAE files to wawo v0.4.27 without deleting or copying weights."""
+    if not isinstance(cfg, dict) or str(cfg.get("models_dir") or "").strip() == "":
+        return []
+    primary = Path(str(cfg.get("models_dir") or "").strip().strip('"'))
+    if not primary.is_dir():
+        return []
+    extras = cfg.get("extra_models_dirs")
+    if not isinstance(extras, list):
+        return []
+    target_dir = primary / "vae"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    required = (
+        "minimax_h3_video_vae_int8_convrot.safetensors",
+        "minimax_h3_audio_vae_fp32.safetensors",
+    )
+    linked: list[str] = []
+    for raw_root in extras:
+        raw = str(raw_root or "").strip().strip('"')
+        if not raw:
+            continue
+        source_dir = _resolve_comfy_models_dir(raw) / "vae"
+        if not source_dir.is_dir():
+            continue
+        for name in required:
+            src = source_dir / name
+            dst = target_dir / name
+            if not src.is_file() or dst.exists():
+                continue
+            try:
+                os.link(str(src), str(dst))
+                linked.append(str(dst))
+            except OSError:
+                continue
+        if linked:
+            break
+    return linked
 
 
 def _norm_model_dir_key(raw: str) -> str:
@@ -634,6 +681,7 @@ __all__ = [
     "_VALID_PROMPT_KINDS",
     "_atomic_write_json",
     "_fallback_model_roots",
+    "ensure_legacy_wawo_model_links",
     "_norm_model_dir_key",
     "_normalize_extra_models_dirs",
     "_normalize_gpu_limit",

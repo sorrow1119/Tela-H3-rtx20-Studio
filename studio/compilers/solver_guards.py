@@ -856,7 +856,7 @@ def _validate_l0_l2_l3_common(
                 f"需 sm_{min_sm}+）。"
             ),
         )
-    elif 75 <= gpu_cc < 86:
+    elif 75 <= gpu_cc < 86 and not (isinstance(tela_caps, dict) and tela_caps.get("legacy_wawo_sm75")):
         _add_conflict(
             conflicts,
             cid="gpu_turing_sm75_advisory",
