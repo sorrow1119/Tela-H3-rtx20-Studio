@@ -22,12 +22,12 @@
 
 | 用途 | 文件 | 目录 | 下载 |
 | --- | --- | --- | --- |
-| Ref2VA INT4 主模型 | `minimax-h3-ref2va-int4.safetensors` | `models\\diffusion_models` | [sfumato-ai/MiniMax-H3-INT4](https://huggingface.co/sfumato-ai/MiniMax-H3-INT4/blob/main/dit/minimax-h3-ref2va-int4.safetensors) |
-| 文字编码器（wawo 必需） | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `models\\text_encoders` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) |
-| Pika Flex 6 步极速 LoRA | `pika_h3_flex_ref2va_v1_bf16.safetensors` | `models\\loras` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors) |
-| 视频 VAE | `minimax_h3_video_vae_int8_convrot.safetensors` | `models\\vae` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) |
-| 音频 VAE | `minimax_h3_audio_vae_fp32.safetensors` | `models\\vae` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_audio_vae_fp32.safetensors) |
-| 生图 VAE | `ostris_h3_image_vae_fp16.safetensors` | `models\\vae` | [ostris/ostris_h3_image_vae](https://huggingface.co/ostris/ostris_h3_image_vae/blob/main/ostris_h3_image_vae_fp16.safetensors) |
+| Ref2VA INT4 主模型 | `minimax-h3-ref2va-int4.safetensors` | `models\diffusion_models` | [sfumato-ai/MiniMax-H3-INT4](https://huggingface.co/sfumato-ai/MiniMax-H3-INT4/blob/main/dit/minimax-h3-ref2va-int4.safetensors) |
+| 文字编码器（wawo 必需） | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `models\text_encoders` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) |
+| Pika Flex 6 步极速 LoRA | `pika_h3_flex_ref2va_v1_bf16.safetensors` | `models\loras` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors) |
+| 视频 VAE | `minimax_h3_video_vae_int8_convrot.safetensors` | `models\vae` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) |
+| 音频 VAE | `minimax_h3_audio_vae_fp32.safetensors` | `models\vae` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_audio_vae_fp32.safetensors) |
+| 生图 VAE | `ostris_h3_image_vae_fp16.safetensors` | `models\vae` | [ostris/ostris_h3_image_vae](https://huggingface.co/ostris/ostris_h3_image_vae/blob/main/ostris_h3_image_vae_fp16.safetensors) |
 
 推荐固定使用 **Pika Flex 6 步极速**，不要使用自动推荐档。RTX 2060 Super 8GB 实测 `832x480`、`10 秒`视频约需 `7 分 30 秒`；实际耗时会随驱动、后台程序、输入素材和显存状态变化。
 
