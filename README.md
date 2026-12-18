@@ -1,4 +1,37 @@
 # Tela Studio v0.5.3
+## RTX 20xx / sm_75 适配分支
+
+本仓库是 [panxxpan/Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio) 的 RTX 20 系（`sm_75`）适配分支，由 [sorrow1119](https://github.com/sorrow1119) 维护。引擎使用 [wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75) `v0.4.27`，面向 Windows 10/11 与 RTX 20 系 Turing 显卡；RTX 2060 Super 8GB 已实测。
+
+与原版的后端差异：
+
+- 放宽引擎版本与显卡架构拦截，允许 wawo `v0.4.27` 与 `sm_75` 通过自检。
+- 为 wawo 选择 `INT8 ConvRot` 文字编码器，并将官方 INT4 文字编码器标记为不兼容。
+- 识别并复用共享 ComfyUI 模型目录中的视频 VAE 与音频 VAE。
+- wawo 不会自动查找 tokenizer，生成命令会在检测到文件后自动加入 `--tokenizer` 绝对路径。
+- 过滤 wawo `v0.4.27` 不支持的新版本参数，同时保留 wawo 已支持的窗口参数。
+- 固定保留 6GB 显存预算、`text=int4` 与一键防爆参数。
+
+原作者署名、启动提示、防骗声明、许可证要求与完整性校验模块均保留不动。请以仓库内原有 `LICENSE`、`studio/core/integrity_guard.py` 和启动流程为准。
+
+## RTX 20xx 安装与模型
+
+1. 从本仓库的 [Releases](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases) 下载 `v0.5.3-rtx20.1` 发布包并解压到不含中文或空格的目录。
+2. 运行 `启动Tela创作中台.bat`，首次启动按提示完成 Python 依赖初始化。
+3. 将模型放入以下相对目录；模型权重不随发布包提供，需要自行从 Hugging Face 下载：
+
+| 用途 | 文件 | 目录 | 下载 |
+| --- | --- | --- | --- |
+| Ref2VA INT4 主模型 | `minimax-h3-ref2va-int4.safetensors` | `models\\diffusion_models` | [sfumato-ai/MiniMax-H3-INT4](https://huggingface.co/sfumato-ai/MiniMax-H3-INT4/blob/main/dit/minimax-h3-ref2va-int4.safetensors) |
+| 文字编码器（wawo 必需） | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `models\\text_encoders` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/text_encoders/qwen3vl_32b_minimax_h3_int8_convrot.safetensors) |
+| Pika Flex 6 步极速 LoRA | `pika_h3_flex_ref2va_v1_bf16.safetensors` | `models\\loras` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/loras/pika_h3_flex_ref2va_v1_bf16.safetensors) |
+| 视频 VAE | `minimax_h3_video_vae_int8_convrot.safetensors` | `models\\vae` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_video_vae_int8_convrot.safetensors) |
+| 音频 VAE | `minimax_h3_audio_vae_fp32.safetensors` | `models\\vae` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_audio_vae_fp32.safetensors) |
+| 生图 VAE | `ostris_h3_image_vae_fp16.safetensors` | `models\\vae` | [ostris/ostris_h3_image_vae](https://huggingface.co/ostris/ostris_h3_image_vae/blob/main/ostris_h3_image_vae_fp16.safetensors) |
+
+推荐固定使用 **Pika Flex 6 步极速**，不要使用自动推荐档。RTX 2060 Super 8GB 实测 `832x480`、`10 秒`视频约需 `7 分 30 秒`；实际耗时会随驱动、后台程序、输入素材和显存状态变化。
+
+引擎来源：[wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75)，版本 `v0.4.27`。该适配仅覆盖 RTX 20 系 Turing / `sm_75`；其他架构请使用原版 Tela Studio 与对应官方引擎。
 
 [![Language: English | 简体中文 | 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#language-support--多语言支持)
 [![Release: v0.5.3](https://img.shields.io/badge/Release-v0.5.3-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
