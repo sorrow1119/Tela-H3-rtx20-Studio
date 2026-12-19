@@ -14,6 +14,14 @@
 
 原作者署名、启动提示、防骗声明、许可证要求与完整性校验模块均保留不动。请以仓库内原有 `LICENSE`、`studio/core/integrity_guard.py` 和启动流程为准。
 
+### 运行前置条件（Windows 10/11）
+
+本 Release 已包含 wawo `v0.4.27` 引擎；不要再下载或覆盖官方 `sfumato-ai/tela` 引擎。安装下列运行前置条件后，再启动 Studio：
+
+- **CUDA 12.x 运行时（本包按 CUDA 12.8 构建）**：安装 [NVIDIA CUDA Toolkit 12.8 Windows x86_64 安装程序](https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_571.96_windows.exe)，也可先查看 [CUDA 12.8 下载页](https://developer.nvidia.com/cuda-12-8-0-download-archive)。缺少或版本不匹配时，常见表现是 Windows 提示找不到 `cudart64_12.dll` / `cublasLt64_12.dll`，或 `tela doctor` 在 CUDA 初始化、kernel image 加载阶段失败。
+- **Microsoft Visual C++ 2022 x64 运行库**：从 [Microsoft 官方说明页](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) 下载并安装 [VC_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe)。缺少时常见表现是找不到 `VCRUNTIME140_1.dll` / `MSVCP140.dll`，或 `tela.exe` 启动时报应用程序无法正常启动（常见代码 `0xc000007b`）。
+- **ffmpeg 与 ffprobe**：先看 [FFmpeg 官方下载页](https://ffmpeg.org/download.html)，Windows 可直接下载 [gyan.dev essentials zip](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip)；该压缩包的 `bin` 目录同时包含 `ffmpeg.exe` 和 `ffprobe.exe`。把这两个文件所在的目录加入系统 `PATH`，然后在新终端执行 `ffmpeg -version` 与 `ffprobe -version` 验证。缺少时常见表现是 Studio/媒体检查提示 `ffmpeg` 或 `ffprobe` 找不到，视频探测、导入或导出失败。
+
 ## RTX 20xx 安装与模型
 
 1. 从本仓库的 [Releases](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases) 下载 `v0.5.3-rtx20.1` 发布包并解压到不含中文或空格的目录。
@@ -31,19 +39,19 @@
 
 推荐固定使用 **Pika Flex 6 步极速**，不要使用自动推荐档。RTX 2060 Super 8GB 实测 `832x480`、`10 秒`视频约需 `7 分 30 秒`；实际耗时会随驱动、后台程序、输入素材和显存状态变化。
 
-引擎来源：[wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75)，版本 `v0.4.27`。该适配仅覆盖 RTX 20 系 Turing / `sm_75`；其他架构请使用原版 Tela Studio 与对应官方引擎。
+引擎来源：[wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75)，版本 `v0.4.27`。该适配仅覆盖 RTX 20 系 Turing / `sm_75`；其他架构不属于本分支适配范围，请使用与自身硬件匹配的其他发行版。
 
 [![Language: English | 简体中文 | 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#language-support--多语言支持)
-[![Release: v0.5.3](https://img.shields.io/badge/Release-v0.5.3-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
-[![Engine: tela v0.5.22 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.22%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
+[![Release: v0.5.3-rtx20.1](https://img.shields.io/badge/Release-v0.5.3--rtx20.1-2563EB)](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases/tag/v0.5.3-rtx20.1)
+[![Engine: wawo tela v0.4.27 / sm_75](https://img.shields.io/badge/Engine-wawo%20tela%20v0.4.27%20%2F%20sm__75-10B981)](https://github.com/wawo-123/tela-rtx20xx-sm75)
 
 **English** | [简体中文](./README.zh-CN.md) | [Changelog](./CHANGELOG.md)
 
-Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://github.com/sfumato-ai/tela). `tela` is a native C++/CUDA CLI engine for running MiniMax-H3 (Ref2VA, FL2VA, H3-Image, FastH3 Omni, AnyFlow 2.0) and Viggle Remake models locally. Tela Studio wraps it in a clean desktop UI with dedicated **Beginner Mode** and **Pro Mode** workspaces, **Light / Dark Theme** switching, **English / Simplified Chinese / Traditional Chinese**, and **Multi-GPU** selection.
+Tela Studio is an unofficial local web workbench derived from [panxxpan/Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio). This RTX 20xx branch ships the [wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75) `v0.4.27` engine for NVIDIA Turing `sm_75` GPUs, while retaining the original Studio workspaces, attribution, startup notices, integrity checks, and license requirements.
 
 ![Tela Studio v0.4.3 Main Interface](./docs/screenshots/tela-studio-main.png)
 
-> This repository contains only the interface layer (`studio/`, `启动Tela创作中台.bat`, localization assets, and tools). The `tela` engine, CUDA runtime libraries, and model weights are not bundled. This project is independent and not affiliated with Sfumato AI.
+> This branch release contains the Studio interface and the wawo `v0.4.27` engine (`bin/`, `assets/`, and `presets/`). Model weights and the external CUDA 12.x, Visual C++ x64, FFmpeg, and ffprobe prerequisites are not bundled; install the prerequisites below and download models separately. This project is independent and not affiliated with Sfumato AI.
 
 ---
 
@@ -71,7 +79,7 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 
 ### Earlier in v0.5.2
 
-- **Full `sfumato-ai/tela v0.5.22` Engine Adaptation (`BEST_TELA_VERSION = "0.5.22"`)**:
+- **Inherited upstream history — original `sfumato-ai/tela v0.5.22` engine work (not the runtime engine of this RTX20 fork)**:
   - Added native FP16 Video VAE decoding (`--quant vae-video-dec=fp16`) with standalone FP16 VAE catalog entry & readiness checks.
   - Added the `TAEH3` 9.9 MB INT8 neural live preview decoder catalog entry (`vae_approx/`) and unified `--preview` modes (`auto` / `taeh3_12` / `taeh3_24` / `linear` / `off`), where `auto` probes local `TAEH3` weights first to avoid domestic network stalls.
   - Added `--quant text=int4` prebuilt W4A8 compatibility guard, `--quant text=w4a16` CPU repack option, and `tela quantize` v2 mixed-precision flags (`--av-lambda`, `--keep-int8-blocks`).
@@ -93,7 +101,7 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 
 ### Earlier in v0.5.0
 
-- **Full `sfumato-ai/tela v0.5.21` Kernel Adaptation (`BEST_TELA_VERSION = "0.5.21"`)**:
+- **Inherited upstream history — original `sfumato-ai/tela v0.5.21` kernel work (not the runtime engine of this RTX20 fork)**:
   - Lossless `-c:v copy` Video-to-Audio dubbing (`--dub`) & seamless multi-frame video+audio continuation (`--extend [:frames][:at=idx][:no-audio][:soft]`) submodes in Video workspace;
   - Composable base-H3 guidance (`--guidance` & `--slg`), host text-refiner residency (`--refiner-residency host`, saving ~1.5 GiB VRAM on LoRA renders), and reproducible render metadata (`--metadata embed|sidecar|none`);
   - Direct loading of unpruned Comfy-Org H3 checkpoints (`minimax_h3_{fl2va,ref2va}_{bf16,int8_convrot}`) via load-time rank-8 AdaLN projection, `tela doctor --json` CUDA kernel-image diagnostics (`kernel_image_ok`), and Windows non-ASCII safe-path staging for `--dub`/`--extend`/`--from`.
@@ -104,33 +112,24 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 
 ## Requirements
 
-- **OS & GPU**: Windows 10 or 11 with an NVIDIA GPU (6 GB VRAM minimum). Prebuilt `tela` binaries target `sm_86`, `sm_89`, and `sm_120` (RTX 30, 40, and 50 series). Multi-GPU systems (e.g., RTX 40 + RTX 50) are supported via the built-in `--device` selector.
-- **Driver**: NVIDIA driver supporting CUDA 12.8+ (`572+` recommended on Windows).
-- **Disk Space**: 40 GB+ free space for models (4-bit Qwen3-VL & Viggle INT4 cut footprint roughly in half; existing ComfyUI models can be reused read-only via zero-space discovery in **Settings** / **Models**).
+- **OS & GPU**: Windows 10 or 11 with an NVIDIA RTX 20-series Turing GPU (`sm_75`) and 6 GB VRAM minimum. This release's prebuilt wawo engine targets `sm_75`; RTX 30/40/50-series binaries are not the target of this package.
+- **NVIDIA driver**: A driver compatible with CUDA 12.x; CUDA 12.8 support is recommended for the bundled wawo binary.
+- **Runtime prerequisites**: CUDA 12.x runtime, Visual C++ 2022 x64 Redistributable, and `ffmpeg.exe` / `ffprobe.exe` on `PATH`. See **运行前置条件（Windows 10/11）** above for verified download links and failure symptoms.
+- **Disk Space**: 40 GB+ free space for models. Existing ComfyUI models can be reused read-only via zero-space discovery in **Settings** / **Models**.
 - **System Memory**: On machines with 32 GB RAM or less, set a 45–65 GB Windows page file on SSD. Tela Studio reads real available commit memory and VRAM for live OOM protection.
 - **Python**: Python 3.9+ (portable Python 3.12 is downloaded automatically on first launch if missing).
-- **Tela Engine**: Download `tela-windows-x86_64-cu134.zip` (CUDA 13+ drivers) or `tela-windows-x86_64-cu128.zip` from [tela Releases](https://github.com/sfumato-ai/tela/releases) (or build upstream `main` for native **RelayVSR** / **SeedVR2** upscaling) and extract it. Best compatible with **tela v0.5.22 / main** (backward compatible with `v0.5.1+` via automatic L0 version gating).
+- **Engine**: The `v0.5.3-rtx20.1` Release package already includes wawo `tela-rtx20xx-sm75` `v0.4.27` under `bin/`, together with its `assets/`, `presets/`, and tokenizer files. Do not copy Studio into another Tela directory and do not replace the bundled engine with an official build.
 
 ## Installation
 
-1. Download `Tela-H3-Studio-v0.5.3.zip` from [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) (or click **Code → Download ZIP**) and extract it.
-2. Copy `studio/`, `run_tela.py`, and `启动Tela创作中台.bat` into your extracted `tela` folder alongside `bin`:
-
-   ```text
-   D:\Tela\
-   ├── bin\tela.exe           from the official tela release
-   ├── assets\                from the official tela release
-   ├── presets\               from the official tela release
-   ├── studio\                from this repository
-   ├── run_tela.py            from this repository
-   └── 启动Tela创作中台.bat    from this repository
-   ```
-
-3. Double-click `启动Tela创作中台.bat`. Keep the background console window open while using the workbench.
-4. Click **Models** (模型管家) in the top bar:
-   - **Multi-GPU users**: Pick your preferred GPU from **Active GPU Device (`--device`)** first so precision recommendations (e.g., `NVFP4` on RTX 50 series vs. `INT4` on RTX 30/40 series) match that card.
+1. Download `Tela-H3-Studio-v0.5.3-rtx20.1-win64-rtx20-sm75.zip` from this fork's [Release](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases/tag/v0.5.3-rtx20.1) and extract it to a path without Chinese characters or spaces.
+2. Install the CUDA 12.x runtime and Visual C++ 2022 x64 Redistributable, install FFmpeg, and add the directory containing `ffmpeg.exe` and `ffprobe.exe` to `PATH` as described above. Open a new terminal and verify `ffmpeg -version` and `ffprobe -version` both work.
+3. The Release package already contains the wawo engine, `bin/qwen2-tokenizer`, `assets/`, and `presets/`. Do **not** download the official Tela engine and do **not** copy `studio/` into an official Tela directory.
+4. Double-click `启动Tela创作中台.bat`. Keep the background console window open while using the workbench.
+5. Click **Models** (模型管家) in the top bar:
+   - **This RTX20 branch**: use an NVIDIA RTX 20-series Turing GPU (`sm_75`); the bundled engine is not a general RTX 30/40/50-series build.
    - **Existing ComfyUI users**: Point to your ComfyUI models folder and click **Link / Scan** to reuse MiniMax-H3 weights with zero extra disk usage.
-   - **Fresh setup**: Pick a model directory, select the features you want, and click **Download Bundle** to automatically set up CUDA 12 runtime libraries, FFmpeg, and model weights.
+   - **Fresh setup**: Pick a model directory and download the models listed in the RTX20 section above. The engine and runtime prerequisites come from this Release and the prerequisite links above.
 
 ## Key Features
 
@@ -141,7 +140,7 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 - **Video Generation**: Standard T2V/I2V, Multi-Reference (`≤9 images + 1 video + 1 audio`), and First/Last Frame (FL2VA). Official `0.4 / 0.5 / 0.7 / 0.98 / 1.5 / 2.0 MP` resolution ladder, fractional durations (e.g. `2.5s`) snapping to `17k+5` frames, prompt-driven `||` Context Window beat sizing, and `v0.4.21` `--ref-cache`, `attn=fp4`, feathered `vae-video-dec=int8|int8:bf16`, `--crf`, `--pix-fmt`, and `--cuda-graph` controls.
 - **Sampling Recipes, ComfyUI Importer & Official H3 AI Prompting**: Interactive SVG `--knots` Sigmas editor, ComfyUI JSON parameter extractor (ignoring bypassed `strength=0` nodes), and optional OpenAI-compatible AI prompt assistant following official MiniMax-H3 formatting (`[Shot 1]`, verbatim `<d>` dialogue, `N/A` default music).
 - **16 MP Still Images & AI High-Res Upscaling**: Uses native **H3-Image** by default (6-step PDD with `--audio none` and Ostris 2D Image VAE), gracefully falling back to single-frame video checkpoints only if H3-Image is absent; supports `4 MP / 8 MP / 16 MP` grids, `4:3` framing, and one-click handoff to Swap, Video, or **AI Upscale** (**RelayVSR** & **SeedVR2** 3B/7B via `--upscaler`, standalone or chained).
-- **Host RAM Budget & NVMe Spill**: Configure `--ram-budget` and `--spill-dir` right inside **Settings** alongside per-GPU VRAM safety presets, multi-GPU selection, and one-click CUDA 12/13 runtime repair.
+- **Host RAM Budget & NVMe Spill**: Configure `--ram-budget` and `--spill-dir` right inside **Settings** alongside per-GPU VRAM safety presets and multi-GPU selection. CUDA 12.x, Visual C++ x64, FFmpeg, and ffprobe remain external Windows prerequisites for this branch.
 
 Generated outputs are saved under `outputs/` alongside `.meta.json` parameter snapshots for one-click gallery playback and parameter reuse.
 
