@@ -23,6 +23,9 @@ from studio.core.context import (
     RECOMMENDED_TELA_VERSION,
     _read_text_utf8_or_gbk,
     app_attr,
+    ensure_tela_library_path,
+    no_window_flags,
+    tela_working_dir,
 )
 
 REQUIRED_CU12_DLLS = ("cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")
@@ -250,13 +253,15 @@ def probe_ffmpeg_capabilities() -> dict[str, Any]:
 def find_tool(name: str, *, refresh_path: bool = True) -> str:
     os_mod = app_attr("os", os)
     shutil_mod = app_attr("shutil", shutil)
-    bin_dir = app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)
+    bin_dir = Path(app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR))
+    tela_exe = Path(app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE))
     refresh_fn = app_attr("refresh_windows_path", refresh_windows_path)
 
     exe_name = f"{name}.exe" if os_mod.name == "nt" else name
-    local_bin = bin_dir / exe_name
-    if local_bin.is_file():
-        return str(local_bin)
+    for cand_dir in (bin_dir, tela_exe.parent):
+        local_bin = cand_dir / exe_name
+        if local_bin.is_file():
+            return str(local_bin)
     found = shutil_mod.which(name)
     if found:
         return found
@@ -327,28 +332,52 @@ def discover_nvidia_cuda_bin_dirs() -> list[Path]:
     return found
 
 
-def inject_nvidia_cuda_paths() -> list[Path]:
-    """Prepends discovered official CUDA 12 runtime bin dirs to process PATH (zero DLL copying)."""
-    dirs = app_attr("discover_nvidia_cuda_bin_dirs", discover_nvidia_cuda_bin_dirs)()
-    if not dirs:
-        return []
-    os_mod = app_attr("os", os)
-    cur_parts = [p for p in os_mod.environ.get("PATH", "").split(os_mod.pathsep) if p]
-    cur_norm = {p.rstrip("\\/").lower() for p in cur_parts}
-    to_prepend = [str(d) for d in dirs if str(d).rstrip("\\/").lower() not in cur_norm]
-    if to_prepend:
-        os_mod.environ["PATH"] = os_mod.pathsep.join(to_prepend + cur_parts)
+def _active_tela_search_dirs(tela_exe: Path, bin_dir: Path) -> list[Path]:
+    """Returns [custom_tela_dir, bin_dir] when customized, or [bin_dir] when using default layout (test-mock safe)."""
+    dirs: list[Path] = []
+    if str(tela_exe.parent).lower() != str(DEFAULT_CONTEXT.BIN_DIR).lower():
+        dirs.append(tela_exe.parent)
+    if str(bin_dir).lower() not in {str(d).lower() for d in dirs}:
+        dirs.append(bin_dir)
     return dirs
 
 
+def inject_nvidia_cuda_paths() -> list[Path]:
+    """Prepends active tela kernel dir and discovered official CUDA runtime bin dirs to process PATH (zero DLL copying)."""
+    os_mod = app_attr("os", os)
+    tela_exe = Path(app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE))
+    bin_dir = Path(app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR))
+    dirs = list(app_attr("discover_nvidia_cuda_bin_dirs", discover_nvidia_cuda_bin_dirs)())
+    extra_dirs = [d for d in _active_tela_search_dirs(tela_exe, bin_dir) if d.is_dir()]
+    merged_dirs = extra_dirs + dirs
+    if not merged_dirs:
+        return []
+    cur_parts = [p for p in os_mod.environ.get("PATH", "").split(os_mod.pathsep) if p]
+    cur_norm = {p.rstrip("\\/").lower() for p in cur_parts}
+    to_prepend: list[str] = []
+    for d in merged_dirs:
+        ds = str(d)
+        dk = ds.rstrip("\\/").lower()
+        if dk not in cur_norm and dk not in {x.rstrip("\\/").lower() for x in to_prepend}:
+            to_prepend.append(ds)
+    if to_prepend:
+        os_mod.environ["PATH"] = os_mod.pathsep.join(to_prepend + cur_parts)
+    return merged_dirs
+
+
 def _infer_required_cuda_major() -> int:
-    """Infers whether local bin/ requires CUDA 13 (`cu13`) vs CUDA 12 (`cu12`) via PE import scan first."""
-    tela_exe = app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE)
-    bin_dir = app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)
+    """Infers whether active tela dir requires CUDA 13 (`cu13`) vs CUDA 12 (`cu12`) via PE import scan first."""
+    tela_exe = Path(app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE))
+    bin_dir = Path(app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR))
     get_ver_fn = app_attr("get_tela_version", get_tela_version)
     ver_at_least_fn = app_attr("tela_version_at_least", tela_version_at_least)
 
-    for bin_cand in (tela_exe, bin_dir / "tela.dll", bin_dir / "h3.dll"):
+    search_dirs = _active_tela_search_dirs(tela_exe, bin_dir)
+    candidates: list[Path] = [tela_exe] if str(tela_exe.parent).lower() != str(DEFAULT_CONTEXT.BIN_DIR).lower() or str(bin_dir).lower() == str(DEFAULT_CONTEXT.BIN_DIR).lower() else []
+    for d in search_dirs:
+        candidates.extend((d / "tela.exe", d / "tela.dll", d / "h3.dll"))
+
+    for bin_cand in candidates:
         if not bin_cand.is_file():
             continue
         try:
@@ -359,10 +388,11 @@ def _infer_required_cuda_major() -> int:
             return 13
         if b"cudart64_12.dll" in raw or b"cublas64_12.dll" in raw:
             return 12
-    if (bin_dir / "cudart64_13.dll").is_file() or (bin_dir / "cublasLt64_13.dll").is_file():
-        return 13
-    if (bin_dir / "cudart64_12.dll").is_file() or (bin_dir / "cublas64_12.dll").is_file():
-        return 12
+    for d in search_dirs:
+        if (d / "cudart64_13.dll").is_file() or (d / "cublasLt64_13.dll").is_file():
+            return 13
+        if (d / "cudart64_12.dll").is_file() or (d / "cublas64_12.dll").is_file():
+            return 12
     ver = get_ver_fn()
     if ver and ver_at_least_fn(ver, (0, 5, 8)):
         return 13
@@ -371,7 +401,9 @@ def _infer_required_cuda_major() -> int:
 
 def check_cuda_runtime_details() -> dict[str, Any]:
     os_mod = app_attr("os", os)
-    bin_dir = app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)
+    tela_exe = Path(app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE))
+    bin_dir = Path(app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR))
+    search_dirs = _active_tela_search_dirs(tela_exe, bin_dir)
     req_major = app_attr("_infer_required_cuda_major", _infer_required_cuda_major)()
     req_tk = "cu13" if req_major == 13 else "cu12"
     if os_mod.name != "nt":
@@ -382,7 +414,7 @@ def check_cuda_runtime_details() -> dict[str, Any]:
     def _missing(req_dlls: tuple[str, ...]) -> list[str]:
         miss: list[str] = []
         for dll_name in req_dlls:
-            if (bin_dir / dll_name).is_file():
+            if any((d / dll_name).is_file() for d in search_dirs):
                 continue
             if any((d / dll_name).is_file() for d in path_dirs):
                 continue
@@ -485,38 +517,25 @@ def _probe_tela_doctor_json(
         env["TELA_MODELS"] = cli_models_dir
     if not comfyui_fallback:
         env["COMFYUI_MODELS"] = "off"
-    else:
-        # wawo v0.4.27 searches one read-only COMFYUI root; use Studio's
-        # configured shared root so the video/audio VAEs stay outside the
-        # writable primary model directory.
-        try:
-            cfg_file = app_attr("CONFIG_FILE", DEFAULT_CONTEXT.CONFIG_FILE)
-            if cfg_file.is_file():
-                saved = json.loads(read_text_fn(cfg_file))
-                extra = saved.get("extra_models_dirs") if isinstance(saved, dict) else []
-                if isinstance(extra, list) and extra:
-                    env["COMFYUI_MODELS"] = str(extra[0]).strip().strip('"')
-        except Exception:
-            pass
+    app_attr("ensure_tela_library_path", ensure_tela_library_path)(
+        tela_exe=tela_exe,
+        bin_dir=bin_dir,
+        env=env,
+        os_name=os_mod.name,
+    )
+    work_dir = app_attr("tela_working_dir", tela_working_dir)(tela_exe=tela_exe, bin_dir=bin_dir)
+    cflags = app_attr("no_window_flags", no_window_flags)(sub, os_mod)
     try:
-        try:
-            cfg_file = app_attr("CONFIG_FILE", DEFAULT_CONTEXT.CONFIG_FILE)
-            saved_cfg = json.loads(read_text_fn(cfg_file)) if cfg_file.is_file() else {}
-            link_fn = app_attr("ensure_legacy_wawo_model_links", None)
-            if link_fn and isinstance(saved_cfg, dict):
-                link_fn(saved_cfg)
-        except Exception:
-            pass
         proc = sub.run(
             cmd,
-            cwd=str(bin_dir),
+            cwd=str(work_dir),
             env=env,
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
             timeout=12,
-            creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
+            creationflags=cflags,
         )
         raw_out = (proc.stdout or "").strip()
         full_raw = raw_out or (proc.stderr or "").strip()
@@ -711,8 +730,6 @@ def inspect_nvidia_driver(device: int | None = None) -> dict[str, Any]:
         "driver_warn": "",
         "message": "待检测",
     }
-    if os_mod.name != "nt":
-        return res
     if not app_attr("_find_nvidia_smi", _find_nvidia_smi)():
         res["driver_ok"] = False
         res["message"] = "未检测到 NVIDIA 显卡驱动（请先安装 NVIDIA 官方驱动 572+）"
@@ -787,6 +804,27 @@ def get_host_memory_info() -> dict[str, float]:
             pass
     else:
         try:
+            meminfo_path = Path("/proc/meminfo")
+            if meminfo_path.is_file():
+                kv: dict[str, int] = {}
+                for raw_ln in meminfo_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if ":" not in raw_ln:
+                        continue
+                    key, val_part = raw_ln.split(":", 1)
+                    digits = "".join(ch for ch in val_part.strip().split(" ", 1)[0] if ch.isdigit())
+                    if digits:
+                        kv[key.strip()] = int(digits)
+                tot_kb = kv.get("MemTotal", 0)
+                if tot_kb > 0:
+                    avail_kb = kv.get("MemAvailable", kv.get("MemFree", 0))
+                    swap_tot_kb = kv.get("SwapTotal", 0)
+                    swap_free_kb = kv.get("SwapFree", 0)
+                    info["ram_total_gb"] = round(tot_kb / (1024**2), 1)
+                    info["ram_avail_gb"] = round(avail_kb / (1024**2), 1)
+                    info["pagefile_gb"] = round(swap_tot_kb / (1024**2), 1)
+                    info["commit_total_gb"] = round((tot_kb + swap_tot_kb) / (1024**2), 1)
+                    info["commit_avail_gb"] = round((avail_kb + swap_free_kb) / (1024**2), 1)
+                    return info
             pages = os_mod.sysconf("SC_PHYS_PAGES")
             page_size = os_mod.sysconf("SC_PAGE_SIZE")
             total = round((pages * page_size) / (1024**3), 1)
@@ -876,10 +914,12 @@ def resolve_effective_vram_budget_gb(
     vram_total_gb: float,
     vram_policy: str,
     explicit_budget: str = "",
+    *,
+    skip_auto_cap: bool = False,
 ) -> float:
     """Returns the effective --vram-budget GiB passed to tela.exe (0.0 when uncapped)."""
     flags = app_attr("compute_vram_budget_flags", compute_vram_budget_flags)(
-        vram_total_gb, vram_policy, explicit_budget
+        vram_total_gb, vram_policy, explicit_budget, skip_auto_cap=skip_auto_cap
     )
     parse_fn = app_attr("_parse_vram_budget_gb", _parse_vram_budget_gb)
     for idx, tok in enumerate(flags):
@@ -918,8 +958,8 @@ def list_windows_drives() -> list[dict[str, Any]]:
     if os_mod.name == "nt":
         for letter in "CDEFGHIJ":
             root = Path(f"{letter}:\\")
-            if root.exists():
-                try:
+            try:
+                if root.exists():
                     usage = shutil_mod.disk_usage(str(root))
                     drives.append({
                         "drive": f"{letter}:",
@@ -927,16 +967,24 @@ def list_windows_drives() -> list[dict[str, Any]]:
                         "free_gb": round(usage.free / (1024**3), 1),
                         "total_gb": round(usage.total / (1024**3), 1),
                     })
-                except OSError:
-                    pass
+            except OSError:
+                pass
     else:
-        usage = shutil_mod.disk_usage(str(root_dir))
-        drives.append({
-            "drive": "/",
-            "default_dir": str(root_dir / "models"),
-            "free_gb": round(usage.free / (1024**3), 1),
-            "total_gb": round(usage.total / (1024**3), 1),
-        })
+        target_path = root_dir if root_dir.exists() else Path("/")
+        try:
+            usage = shutil_mod.disk_usage(str(target_path))
+        except OSError:
+            try:
+                usage = shutil_mod.disk_usage("/")
+            except OSError:
+                usage = None
+        if usage is not None:
+            drives.append({
+                "drive": "/",
+                "default_dir": str(root_dir / "models"),
+                "free_gb": round(usage.free / (1024**3), 1),
+                "total_gb": round(usage.total / (1024**3), 1),
+            })
     return drives
 
 
@@ -947,17 +995,25 @@ def get_tela_version() -> str:
     os_mod = app_attr("os", os)
     if not tela_exe.is_file():
         return ""
-    try:
-        proc = sub.run(
-            [str(tela_exe), "--version"],
-            cwd=str(bin_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
+    work_dir = app_attr("tela_working_dir", tela_working_dir)(tela_exe=tela_exe, bin_dir=bin_dir)
+    cflags = app_attr("no_window_flags", no_window_flags)(sub, os_mod)
+    run_kw: dict[str, Any] = {
+        "cwd": str(work_dir),
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 5,
+        "creationflags": cflags,
+    }
+    if os_mod.name != "nt":
+        run_env = dict(os_mod.environ)
+        app_attr("ensure_tela_library_path", ensure_tela_library_path)(
+            tela_exe=tela_exe, bin_dir=bin_dir, env=run_env, os_name=os_mod.name
         )
+        run_kw["env"] = run_env
+    try:
+        proc = sub.run([str(tela_exe), "--version"], **run_kw)
         out = (proc.stdout or proc.stderr or "").strip()
         m = re.search(r"tela\s+([0-9]+\.[0-9]+\.[0-9]+[^\s]*)", out, re.I)
         return m.group(1) if m else out[:40]
@@ -978,12 +1034,6 @@ def tela_version_at_least(ver: str, min_ver: tuple[int, int, int]) -> bool:
     return True if parsed is None else parsed >= min_ver
 
 
-def _is_legacy_wawo_sm75(tela_version: str) -> bool:
-    """Recognizes wawo's v0.4.27 RTX20xx/sm_75 build as a supported backend."""
-    parsed = app_attr("parse_semver", parse_semver)(tela_version)
-    return parsed == (0, 4, 27)
-
-
 def _is_gpu_cc_supported(
     cc: int,
     *,
@@ -993,8 +1043,6 @@ def _is_gpu_cc_supported(
     if cc <= 0 or cc >= 86:
         return True
     if cc >= 75:
-        if app_attr("_is_legacy_wawo_sm75", _is_legacy_wawo_sm75)(tela_version):
-            return True
         if isinstance(tela_caps, dict) and "turing_sm75" in tela_caps:
             return bool(tela_caps["turing_sm75"])
         return app_attr("tela_version_at_least", tela_version_at_least)(tela_version, (0, 5, 20))
@@ -1028,7 +1076,11 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "text_w4a16": False,
         "preview_taeh3": False,
         "quantize_v2_mixed": False,
-        "supported_flags": [],
+        "spectral": False,
+        "spectral_speed": False,
+        "step_cache_liteca": False,
+        "taomate_refvsr": False,
+        "video_codec_nvenc": False,
     }
     tela_exe = app_attr("TELA_EXE", DEFAULT_CONTEXT.TELA_EXE)
     bin_dir = app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)
@@ -1050,33 +1102,32 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
     app_attr("inject_nvidia_cuda_paths", inject_nvidia_cuda_paths)()
     sub = app_attr("subprocess", subprocess)
     os_mod = app_attr("os", os)
-    try:
-        proc = sub.run(
-            [str(tela_exe), "render", "--help"],
-            cwd=str(bin_dir),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=5,
-            creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
+    work_dir = app_attr("tela_working_dir", tela_working_dir)(tela_exe=tela_exe, bin_dir=bin_dir)
+    cflags = app_attr("no_window_flags", no_window_flags)(sub, os_mod)
+    base_kw: dict[str, Any] = {
+        "cwd": str(work_dir),
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": 5,
+        "creationflags": cflags,
+    }
+    if os_mod.name != "nt":
+        run_env = dict(os_mod.environ)
+        app_attr("ensure_tela_library_path", ensure_tela_library_path)(
+            tela_exe=tela_exe, bin_dir=bin_dir, env=run_env, os_name=os_mod.name
         )
+        base_kw["env"] = run_env
+    try:
+        proc = sub.run([str(tela_exe), "render", "--help"], **base_kw)
         help_txt = ((proc.stdout or "") + "\n" + (proc.stderr or "")).lower()
     except Exception:
         return defaults
     q_help_txt = ""
     if "--keep-int8-blocks" not in help_txt and "--av-lambda" not in help_txt:
         try:
-            q_proc = sub.run(
-                [str(tela_exe), "quantize", "--help"],
-                cwd=str(bin_dir),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=5,
-                creationflags=getattr(sub, "CREATE_NO_WINDOW", 0) if os_mod.name == "nt" else 0,
-            )
+            q_proc = sub.run([str(tela_exe), "quantize", "--help"], **base_kw)
             q_help_txt = ((q_proc.stdout or "") + "\n" + (q_proc.stderr or "")).lower()
         except Exception:
             q_help_txt = ""
@@ -1094,7 +1145,6 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "dial": "--dial" in help_txt,
         "ref_match_max": ":max" in help_txt,
         "ref_prompt_only": ":prompt" in help_txt,
-        "spark": "--spark" in help_txt,
         "spark_reblock_reuse": "--spark-reblock-reuse" in help_txt,
         "dub": "--dub" in help_txt,
         "extend": "--extend" in help_txt,
@@ -1102,7 +1152,9 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
         "slg": "--slg" in help_txt,
         "refiner_residency": "--refiner-residency" in help_txt,
         "metadata": "--metadata" in help_txt,
-        "vae_video_dec_fp16": bool(re.search(r"vae-video-dec[^\n]*fp16", help_txt)),
+        "vae_video_dec_fp16": ("vae-video-dec=int8|int8:bf16|int4|fp16" in help_txt) or (
+            "vae-video-dec" in help_txt and "fp16" in help_txt
+        ),
         "text_w4a16": "w4a16" in help_txt,
         "preview_taeh3": (":fps=" in help_txt) or ("taeh3" in help_txt),
         "quantize_v2_mixed": (
@@ -1111,7 +1163,11 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
             or "--keep-int8-blocks" in q_help_txt
             or "--av-lambda" in q_help_txt
         ),
-        "supported_flags": sorted(set(re.findall(r"--[a-z0-9-]+", help_txt))),
+        "spectral": "--spectral" in help_txt,
+        "spectral_speed": "--spectral" in help_txt and "speed" in help_txt,
+        "step_cache_liteca": "liteca" in help_txt,
+        "taomate_refvsr": "taomate" in help_txt,
+        "video_codec_nvenc": "--video-codec" in help_txt,
     }
     with caps_lock:
         caps_cache["sig"] = sig
@@ -1129,7 +1185,6 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
     parsed = parse_sv(ver)
     rec = parse_sv(rec_ver) or (0, 5, 1)
     best = parse_sv(best_ver) or rec
-    legacy_wawo_sm75 = app_attr("_is_legacy_wawo_sm75", _is_legacy_wawo_sm75)(ver)
     cli_caps = probe_cli_fn() if probe_cli else {
         "upscaler": False,
         "ram_budget": False,
@@ -1155,12 +1210,24 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "text_w4a16": False,
         "preview_taeh3": False,
         "quantize_v2_mixed": False,
+        "spectral": False,
+        "spectral_speed": False,
+        "step_cache_liteca": False,
+        "taomate_refvsr": False,
+        "video_codec_nvenc": False,
+        "relayvsr_streaming": False,
+        "serve_waitfree_preview": False,
+        "serve_start_free": False,
+        "serve_idle_unload": False,
     }
-    # Semver >= 0.5.19 / >= 0.5.20 / >= 0.5.21 / >= 0.5.22 implies upstream release features (unless explicit binary probe says otherwise)
+    # Semver >= 0.5.19 / >= 0.5.20 / >= 0.5.21 / >= 0.5.22 / >= 0.5.23 / >= 0.5.24 / >= 0.5.26 implies upstream release features (unless explicit binary probe says otherwise)
     ver_0519 = parsed is None or parsed >= (0, 5, 19) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 18))
     ver_0520 = parsed is None or parsed >= (0, 5, 20) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 19))
     ver_0521 = parsed is None or parsed >= (0, 5, 21) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 20))
     ver_0522 = parsed is None or parsed >= (0, 5, 22) or ("dev" in (ver or "").lower() and parsed >= (0, 5, 21))
+    ver_0523 = bool(ver_at_least(ver, (0, 5, 23)))
+    ver_0524 = bool(ver_at_least(ver, (0, 5, 24)))
+    ver_0526 = bool(ver_at_least(ver, (0, 5, 26)))
     return {
         "ref_cache": ver_at_least(ver, (0, 4, 9)),
         "attn_fp4": ver_at_least(ver, (0, 4, 11)),
@@ -1168,7 +1235,7 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "viggle_remake": ver_at_least(ver, (0, 4, 19)),
         "text_4bit": ver_at_least(ver, (0, 4, 22)),
         "window_warmup": ver_at_least(ver, (0, 4, 23)),
-        "gpu_limit": bool(cli_caps.get("gpu_limit")) if probe_cli else ver_at_least(ver, (0, 4, 25)),
+        "gpu_limit": ver_at_least(ver, (0, 4, 25)),
         "multi_video_ref": ver_at_least(ver, (0, 5, 0)),
         "inpaint": ver_at_least(ver, (0, 5, 0)),
         "refmod": ver_at_least(ver, (0, 5, 0)),
@@ -1200,10 +1267,8 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "dial": bool(cli_caps.get("dial") or ver_0520),
         "ref_match_max": bool(cli_caps.get("ref_match_max") or ver_0520),
         "ref_prompt_only": bool(cli_caps.get("ref_prompt_only") or ver_0520),
-        "spark": bool(cli_caps.get("spark") or (ver_0520 and not legacy_wawo_sm75)),
         "spark_reblock_reuse": bool(cli_caps.get("spark_reblock_reuse") or ver_0520),
-        "turing_sm75": bool(legacy_wawo_sm75 or ver_0520),
-        "legacy_wawo_sm75": bool(legacy_wawo_sm75),
+        "turing_sm75": bool(ver_0520),
         "shots_upscaler_fixed": bool(ver_0520),
         "dub": bool(cli_caps.get("dub") or ver_0521),
         "extend": bool(cli_caps.get("extend") or ver_0521),
@@ -1216,10 +1281,19 @@ def compute_tela_capabilities(ver: str, *, probe_cli: bool = False) -> dict[str,
         "text_w4a16": bool(cli_caps.get("text_w4a16") or ver_0522),
         "preview_taeh3": bool(cli_caps.get("preview_taeh3") or ver_0522),
         "quantize_v2_mixed": bool(cli_caps.get("quantize_v2_mixed") or ver_0522),
+        "spectral": bool(cli_caps.get("spectral") or ver_0523),
+        "spectral_speed": bool(cli_caps.get("spectral_speed") or ver_0524),
+        "step_cache_liteca": bool(cli_caps.get("step_cache_liteca") or ver_0524),
+        "taomate_refvsr": bool(cli_caps.get("taomate_refvsr") or ver_0524),
+        "video_codec_nvenc": bool(cli_caps.get("video_codec_nvenc") or ver_0524),
+        "relayvsr_streaming": bool(cli_caps.get("relayvsr_streaming") or ver_0526),
+        "serve_waitfree_preview": bool(ver_0526),
+        "serve_start_free": bool(ver_0526),
+        "serve_idle_unload": bool(ver_0526),
         "recommended_version": rec_ver,
         "best_version": best_ver,
-        "needs_upgrade": bool(parsed is not None and parsed < rec and not legacy_wawo_sm75),
-        "recommend_upgrade_best": bool(parsed is not None and parsed < best and not legacy_wawo_sm75),
+        "needs_upgrade": parsed is not None and parsed < rec,
+        "recommend_upgrade_best": parsed is not None and parsed < best,
     }
 
 
@@ -1422,7 +1496,6 @@ __all__ = [
     "_invalidate_gpu_caches",
     "_is_dir_in_windows_user_path",
     "_is_gpu_cc_supported",
-    "_is_legacy_wawo_sm75",
     "_normalize_win_path_entry",
     "_parse_compute_cap",
     "_parse_vram_budget_gb",

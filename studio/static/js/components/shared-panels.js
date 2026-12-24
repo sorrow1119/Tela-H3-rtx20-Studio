@@ -141,8 +141,15 @@ export function enhanceSearchSelect(sel) {
 
   const updateKbHighlight = () => {
     enabledOpts.forEach((b, idx) => b.classList.toggle('kb', idx === kbIdx));
-    if (kbIdx >= 0 && enabledOpts[kbIdx]?.scrollIntoView) {
-      enabledOpts[kbIdx].scrollIntoView({ block: 'nearest' });
+    const cur = kbIdx >= 0 ? enabledOpts[kbIdx] : null;
+    if (!cur) return;
+    if (typeof cur.offsetTop === 'number' && typeof list.clientHeight === 'number' && list.clientHeight > 0) {
+      const top = cur.offsetTop;
+      const bottom = top + (cur.offsetHeight || 32);
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+    } else if (typeof cur.scrollIntoView === 'function') {
+      cur.scrollIntoView({ block: 'nearest' });
     }
   };
 
@@ -236,11 +243,44 @@ export function enhanceSearchSelect(sel) {
   const openMenu = () => {
     if (sel.disabled) return;
     _ssCloseAll(wrap);
+    menu.classList.remove('ss-align-right', 'ss-align-top');
+    if (menu.style) menu.style.maxWidth = '';
+    if (list.style) list.style.maxHeight = '';
     wrap.classList.add('open');
     btn.setAttribute('aria-expanded', 'true');
     search.value = '';
     buildList('');
-    const focusSearch = () => search.focus();
+    if (typeof window !== 'undefined' && typeof menu.getBoundingClientRect === 'function') {
+      const rect = menu.getBoundingClientRect();
+      const winW = Number(window.innerWidth) || 0;
+      const winH = Number(window.innerHeight) || 0;
+      const btnRect = typeof btn.getBoundingClientRect === 'function' ? btn.getBoundingClientRect() : null;
+      if (rect && winW > 0) {
+        if (rect.right > winW - 12) {
+          menu.classList.add('ss-align-right');
+          if (btnRect && btnRect.right > 80 && menu.style) {
+            menu.style.maxWidth = `${Math.max(200, Math.min(520, Math.floor(btnRect.right - 16)))}px`;
+          }
+        } else if (btnRect && btnRect.left >= 0 && menu.style) {
+          menu.style.maxWidth = `${Math.max(200, Math.min(520, Math.floor(winW - btnRect.left - 16)))}px`;
+        }
+      }
+      if (rect && winH > 0) {
+        const anchorTop = btnRect && Number.isFinite(btnRect.top) ? btnRect.top : rect.top - 40;
+        const anchorBottom = btnRect && Number.isFinite(btnRect.bottom) ? btnRect.bottom : rect.top - 4;
+        const spaceBelow = winH - anchorBottom - 12;
+        const spaceAbove = anchorTop - 12;
+        const alignTop = rect.bottom > winH - 12 && spaceBelow < 240 && spaceAbove > spaceBelow;
+        if (alignTop) menu.classList.add('ss-align-top');
+        const availV = alignTop ? spaceAbove : spaceBelow;
+        if (availV > 0 && availV < 376 && list.style) {
+          list.style.maxHeight = `${Math.max(120, Math.min(320, Math.floor(availV - 54)))}px`;
+        }
+      }
+    }
+    const focusSearch = () => {
+      try { search.focus({ preventScroll: true }); } catch { search.focus(); }
+    };
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(focusSearch);
     else focusSearch();
   };
@@ -316,7 +356,7 @@ export function enhanceSearchSelect(sel) {
       if (wrap.classList.contains('open')) buildList(search.value);
     });
     try {
-      obs.observe(sel, { childList: true, subtree: true, attributes: true, attributeFilter: ['disabled'] });
+      obs.observe(sel, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['disabled', 'label'] });
     } catch {}
   }
 
@@ -349,6 +389,8 @@ export function renderTopHardware() {
   const txt = document.getElementById('topGpuTxt');
   const bT = document.getElementById('bMatchTitle');
   const bS = document.getElementById('bMatchSub');
+  const hwBanner = document.getElementById('hwUnsupportedBanner');
+  const hwBannerTxt = document.getElementById('hwUnsupportedTxt');
 
   const vram = doc.vram_total_gb || 0;
   const gpu = doc.gpu_name || '未检测到 GPU';
@@ -366,8 +408,15 @@ export function renderTopHardware() {
     txt.textContent = `${gpuPrefix}${gpu} (sm_${cc})${cudaTag} · 架构不支持`;
     bT.textContent = `${gpuPrefix}显卡架构暂不支持 (sm_${cc})`;
     bS.textContent = '官方 Tela 预编译包需 RTX 30/40/50 系 (sm_86+)，Turing sm_75 需自编译 v0.5.20+';
+    if (hwBanner) hwBanner.classList.remove('hidden');
+    if (hwBannerTxt) {
+      hwBannerTxt.textContent = cc > 0 && cc < 75
+        ? `检测到显卡 ${gpu} (sm_${cc})：GTX 10 系 (Pascal sm_61) 及更早架构不受官方 Tela 预编译内核支持（官方二进制仅支持 RTX 30/40/50 sm_86+；RTX 20 sm_75 需自编译 v0.5.20+）。`
+        : `检测到显卡 ${gpu} (sm_${cc}) 暂不受当前 Tela 内核支持。`;
+    }
     return;
   }
+  if (hwBanner) hwBanner.classList.add('hidden');
   const isTuring = cc >= 75 && cc < 86;
   const envOk = env.cublas_ok && env.ffmpeg_ok && env.driver?.driver_ok !== false;
   const anyReady = models.ready_for_swap || models.ready_for_video || models.ready_for_image || models.ready_for_upscale;
@@ -401,8 +450,9 @@ export function inferLoraFamilyJs(name) {
   if (low.includes('codecopsd')) return 'codecopsd';
   if (low.includes('dwd') || low.includes('pi_h3')) return 'dwd';
   if (low.includes('anyflow')) return 'anyflow2';
-  if (low.includes('fl2v_turbo_8step') || low.includes('lightx2v')) return 'lightx2v';
+  if (low.includes('dmad')) return low.includes('4step') ? 'dmad_4step' : 'dmad_8step';
   if (low.includes('pika')) return low.includes('8step') ? 'pika_8step' : 'pika';
+  if (low.includes('fl2v_turbo_8step') || low.includes('ref2v_turbo_8step') || low.includes('turbo_4step') || low.includes('lightx2v')) return 'lightx2v';
   return 'style';
 }
 
@@ -422,8 +472,7 @@ export function inferVideoTargetRoleJs() {
     return 'fl2va';
   }
   const sub = state.video.submode || 'standard';
-  if (sub === 'multiref') return state.video.multiItems.length > 0 || state.video.refmods.length > 0 ? 'ref2va' : 'fl2va';
-  if (sub === 'inpaint') return 'ref2va';
+  if (sub === 'multiref' || sub === 'inpaint') return 'ref2va';
   if (sub === 'shots') {
     const hasShotRawRefs = (state.video.shotsRefs || []).length > 0
       || (state.video.shots || []).some(s => s && ((Array.isArray(s.ref) && s.ref.length > 0) || (typeof s.ref === 'string' && s.ref.trim())));
@@ -466,6 +515,16 @@ export function buildGroupedLoraHtml(loras, wantRole, allowAuto, isNativeImage =
   return html;
 }
 
+export function _isTaomateLu(uOrVal) {
+  if (uOrVal && typeof uOrVal === 'object') {
+    if (String(uOrVal.variant || '').toLowerCase() === 'taomate_refvsr') return true;
+    uOrVal = uOrVal.filename || '';
+  }
+  const low = String(uOrVal || '').toLowerCase();
+  const base = low.split(/[\\/]/).pop() || '';
+  return low.includes('taomate') || low.includes('refvsr') || base === 'upsampler.safetensors';
+}
+
 export function populateModelSelectors() {
   const m = appStatus?.models || {};
   const dits = m.available_dit || [];
@@ -504,8 +563,8 @@ export function populateModelSelectors() {
   ['video', 'swap', 'image'].forEach(k => renderExtraLoras(k));
 
   const lus = m.available_latent_upscalers || [];
-  const has3d = lus.some(u => u.variant === '3d_conv_v1' || !String(u.filename || '').toLowerCase().includes('lms'));
-  const hasLms = lus.some(u => u.variant === 'lms_v01' || String(u.filename || '').toLowerCase().includes('lms'));
+  const has3d = lus.some(u => u.variant === '3d_conv_v1' || (!_isTaomateLu(u) && !String(u.filename || '').toLowerCase().includes('lms')));
+  const hasLms = lus.some(u => u.variant === 'lms_v01' || (!_isTaomateLu(u) && String(u.filename || '').toLowerCase().includes('lms')));
   const extraLus = lus.filter(u => {
     const fn = String(u.filename || '').toLowerCase();
     return fn !== 'minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors'
@@ -513,7 +572,10 @@ export function populateModelSelectors() {
       && fn !== 'h3_upscaler_lms_v0.1.safetensors'
       && fn !== 'h3_upscaler_lms_v0.1_fp32.safetensors';
   });
-  const luExtraOpts = extraLus.map(u => `<option value="${esc(u.filename)}" data-i18n-skip>${esc(u.filename)} (${u.size_gb}G)</option>`).join('');
+  const luExtraOpts = extraLus.map(u => {
+    const lbl = _isTaomateLu(u) ? `TaoMate-RefVSR 2K · ${u.filename}` : u.filename;
+    return `<option value="${esc(u.filename)}" data-i18n-skip>${esc(lbl)}${u.size_gb != null ? ` (${u.size_gb}G)` : ''}</option>`;
+  }).join('');
   const luHtml = `<option value="off">关闭</option><option value="auto">自动选择已装二采模型</option>`
     + `<option value="3d_conv_v1">H3 3D-Conv v1 · 自然通用${has3d ? ' · 已就绪' : ' (未下载)'}</option>`
     + `<option value="lms_v01">H3 LMS v0.1 · 锐度增强${hasLms ? ' · 已就绪' : ' (未下载)'}</option>${luExtraOpts}`;
@@ -556,12 +618,23 @@ export function renderExtraLoras(kind) {
     box.innerHTML = '';
     return;
   }
+  const _baseName = (v) => String(v || '').trim().replace(/\\/g, '/').split('/').pop().toLowerCase();
+  const _matchLora = (a, b) => {
+    const la = String(a || '').trim().toLowerCase();
+    const lb = String(b || '').trim().toLowerCase();
+    return !!la && !!lb && (la === lb || _baseName(la) === _baseName(lb));
+  };
   box.innerHTML = list.map((item, idx) => {
     const curFile = String(item?.file || '');
-    const curKnown = cleanLoras.some(l => l.filename === curFile);
+    let matchedOnce = false;
+    const optsBody = cleanLoras.map(l => {
+      const isSel = !matchedOnce && _matchLora(curFile, l.filename);
+      if (isSel) matchedOnce = true;
+      return `<option value="${esc(l.filename)}"${isSel ? ' selected' : ''} data-i18n-skip>${esc(l.filename)}</option>`;
+    }).join('');
     const optsHtml = `<option value="">选择 LoRA...</option>`
-      + (curFile && !curKnown ? `<option value="${esc(curFile)}" selected data-i18n-skip>${esc(curFile)}</option>` : '')
-      + cleanLoras.map(l => `<option value="${esc(l.filename)}"${l.filename === curFile ? ' selected' : ''} data-i18n-skip>${esc(l.filename)}</option>`).join('');
+      + (curFile && !matchedOnce ? `<option value="${esc(curFile)}" selected data-i18n-skip>${esc(curFile)}</option>` : '')
+      + optsBody;
     const curMode = String(item?.mode || 'auto');
     const strVal = item?.strength != null ? item.strength : 0.8;
     return `
@@ -642,12 +715,24 @@ export function refreshCompatibilitySelects() {
   const loras = m.available_loras || [];
   const cc = appStatus?.env?.doctor?.gpu_cc || 0;
 
-  // Group LoRAs by matching role in BOTH Beginner & Pro
+  // Group LoRAs by matching role in BOTH Beginner & Pro; auto-remap cross-role accel LoRA within same family
   const vidRole = inferVideoTargetRoleJs();
+  let wantVidLora = state.video.lora;
+  if (!expertOverride && (vidRole === 'fl2va' || vidRole === 'ref2va') && wantVidLora && wantVidLora !== 'auto' && wantVidLora !== 'none') {
+    const curL = loras.find(l => l.filename === wantVidLora);
+    const lLow = String(wantVidLora).toLowerCase();
+    const isCross = (curL && curL.role && curL.role !== 'any' && curL.role !== 'general' && curL.role !== vidRole)
+      || (!curL && ((vidRole === 'fl2va' && lLow.includes('ref2v')) || (vidRole === 'ref2va' && lLow.includes('fl2v'))));
+    if (isCross) {
+      const mapped = invokeAction('_findSameFamilyLoraForRole', wantVidLora, vidRole);
+      if (mapped) wantVidLora = mapped;
+    }
+  }
   const vidLoraHtml = buildGroupedLoraHtml(loras, vidRole, true, false);
-  _spFillKeep('bVidLora', vidLoraHtml, state.video.lora, true);
-  _spFillKeep('pvLora', vidLoraHtml, state.video.lora, true);
-  state.video.lora = document.getElementById('pvLora')?.value || 'auto';
+  _spFillKeep('bVidLora', vidLoraHtml, wantVidLora, true);
+  _spFillKeep('pvLora', vidLoraHtml, wantVidLora, true);
+  const pvLoraEl = document.getElementById('pvLora');
+  state.video.lora = pvLoraEl ? (pvLoraEl.value || 'auto') : (wantVidLora || 'auto');
 
   const swapLoraHtml = buildGroupedLoraHtml(loras, 'ref2va', true, false);
   _spFillKeep('bSwapLora', swapLoraHtml, state.swap.lora, true);
@@ -702,13 +787,15 @@ export function refreshCompatibilitySelects() {
   const gateSelect = (ids, fallback, shouldDisable) => {
     ids.forEach(id => {
       const sel = document.getElementById(id);
-      if (!sel) return;
+      if (!sel || !sel.options) return;
       for (const opt of sel.options) opt.disabled = !!shouldDisable(opt.value);
-      if (sel.selectedOptions[0]?.disabled) sel.value = fallback;
+      const curDisabled = sel.selectedOptions?.[0]?.disabled
+        || [...sel.options].find(o => o.value === sel.value)?.disabled;
+      if (curDisabled) sel.value = fallback;
     });
   };
 
-  // L0 + version gating for Attention quant, Video VAE decode, DnA --ref-cache, and samplers
+  // L0 + version gating for Attention quant, Video VAE decode, DnA --ref-cache, LiteCa, Spectral, and samplers
   gateSelect(['pvAttnQuant', 'psAttnQuant'], 'auto', v => v === 'fp4' && ((cc > 0 && cc < 120) || caps.attn_fp4 === false));
   gateSelect(['pvVaeDec', 'psVaeDec'], 'int8', v => (
     (v === 'int4' && cc >= 90)
@@ -716,13 +803,33 @@ export function refreshCompatibilitySelects() {
     || (v === 'fp16' && appStatus?.env?.doctor?.tela_exists && caps.vae_video_dec_fp16 === false)
   ));
   gateSelect(['pvRefCache', 'psRefCache'], 'off', v => caps.ref_cache === false && v !== 'off');
+  gateSelect(['pvStepCache', 'psStepCache'], 'off', v => v === 'liteca' && caps.step_cache_liteca === false);
+  const spectralFb = caps.spectral === false ? 'off' : 'on';
+  gateSelect(['pvSpectral', 'psSpectral'], spectralFb, v => (
+    (v === 'on' && caps.spectral === false)
+    || (v === 'speed' && caps.spectral_speed === false)
+  ));
   gateSelect(['pvSampler'], 'auto', v => (
     (v === 'res_multistep' && caps.res_multistep === false)
     || (['euler_ancestral', 'dpmpp_2m', 'dpmpp_2m_sde', 'er_sde', 'dpmpp_3m_sde'].includes(v) && caps.multistep_samplers === false)
   ));
 
+  syncStepCacheKnobVisibility();
   invokeAction('enforceManualFoolproofing');
   syncAllSearchSelects();
+}
+
+export function syncStepCacheKnobVisibility() {
+  const pvSc = String(document.getElementById('pvStepCache')?.value || 'off').toLowerCase();
+  const hidePv = pvSc === 'off' || pvSc === 'liteca';
+  ['pvStepCacheThreshWrap', 'pvStepCacheThresh'].forEach(id => {
+    document.getElementById(id)?.classList?.toggle('hidden', hidePv);
+  });
+  const psSc = String(document.getElementById('psStepCache')?.value || 'off').toLowerCase();
+  const hidePs = psSc === 'off' || psSc === 'liteca';
+  ['psStepCacheThreshWrap', 'psStepCacheThresh'].forEach(id => {
+    document.getElementById(id)?.classList?.toggle('hidden', hidePs);
+  });
 }
 
 export function updateImgEngineBadge() {
@@ -801,6 +908,7 @@ export function mountStage() {
   if (hasStage) {
     ['swap', 'video', 'image', 'upscale'].forEach(k => document.getElementById('st-' + k)?.classList?.toggle('hidden', k !== task));
     invokeAction('releaseStageVideos', task);
+    invokeAction('applyStageGalleryCollapseState');
     invokeAction('renderActiveStage');
     invokeAction('renderGallery');
     return;
@@ -808,6 +916,7 @@ export function mountStage() {
   const tpl = document.getElementById('tplStage');
   if (host && tpl) host.innerHTML = tpl.innerHTML;
   ['swap', 'video', 'image', 'upscale'].forEach(k => document.getElementById('st-' + k)?.classList?.toggle('hidden', k !== task));
+  invokeAction('applyStageGalleryCollapseState');
   invokeAction('renderActiveStage');
   invokeAction('renderGallery');
 }
@@ -997,6 +1106,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 }
 
 export function setMode(m, persist = false) {
+  invokeAction('closePresetWorkshop', { skipRestoreView: true });
   mode = m;
   document.getElementById('btn-beg').classList.toggle('active', m === 'beginner');
   document.getElementById('btn-pro').classList.toggle('active', m === 'pro');
@@ -1013,6 +1123,7 @@ export function setMode(m, persist = false) {
     resetSteps(task);
   }
   invokeAction('syncBeginnerRecipeSelect');
+  invokeAction('renderBeginnerPresetDocks');
   invokeAction('updateBeginnerSyncBanner');
   invokeAction('updateDialogueHint');
   invokeAction('refreshDialogueHighlights');
@@ -1028,6 +1139,10 @@ export function getSwapCtaLabel() {
 }
 
 export function setTask(t) {
+  const pwEl = document.getElementById('presetWorkshopView');
+  if (pwEl && !pwEl.classList.contains('hidden')) {
+    invokeAction('closePresetWorkshop');
+  }
   invokeAction('pauseAllStageVideos');
   task = t;
   ['swap', 'video', 'image', 'upscale'].forEach(k => {
@@ -1041,6 +1156,7 @@ export function setTask(t) {
   mountStage();
   if (mode === 'pro') { renderProRail(); resetSteps(t); }
   syncBatchUiFromState();
+  invokeAction('renderBeginnerPresetDocks');
   invokeAction('updateBeginnerSyncBanner');
   invokeAction('updateDialogueHint');
   invokeAction('refreshDialogueHighlights');
@@ -1088,7 +1204,7 @@ export function _calcPipelineSizeInfo(kind) {
       if (m) stage2Size = `${Math.round(Number(m[1]) * luScale)}x${Math.round(Number(m[2]) * luScale)}`;
     }
   }
-  const luLabel = luLow.includes('lms') ? 'LMS v0.1' : (luLow === '3d_conv_v1' || luLow.includes('3d_conv') ? '3D-Conv v1' : '潜空间二采');
+  const luLabel = _isTaomateLu(lu) ? 'TaoMate-RefVSR' : (luLow.includes('lms') ? 'LMS v0.1' : (luLow === '3d_conv_v1' || luLow.includes('3d_conv') ? '3D-Conv v1' : '潜空间二采'));
 
   const up = String(st.upscaler || 'off').trim();
   const upLow = up.toLowerCase();
@@ -1138,10 +1254,12 @@ export function _resolveBoundLatentUpscaler(selVal) {
     const bn = fn.split('/').pop();
     return low === fn || low === bn;
   });
-  if (!hit && (low === 'lms_v01' || low === 'lms-v01' || low === 'lms')) {
-    hit = lus.find(u => String(u.variant || '').toLowerCase() === 'lms_v01' || String(u.filename || '').toLowerCase().includes('lms'));
+  if (!hit && _isTaomateLu(low)) {
+    hit = lus.find(u => _isTaomateLu(u));
+  } else if (!hit && (low === 'lms_v01' || low === 'lms-v01' || low === 'lms')) {
+    hit = lus.find(u => String(u.variant || '').toLowerCase() === 'lms_v01' || (!_isTaomateLu(u) && String(u.filename || '').toLowerCase().includes('lms')));
   } else if (!hit && (low === '3d_conv_v1' || low === '3dconv_v1' || low === '3d-conv-v1')) {
-    hit = lus.find(u => String(u.variant || '').toLowerCase() === '3d_conv_v1' || !String(u.filename || '').toLowerCase().includes('lms'));
+    hit = lus.find(u => String(u.variant || '').toLowerCase() === '3d_conv_v1' || (!_isTaomateLu(u) && !String(u.filename || '').toLowerCase().includes('lms')));
   } else if (!hit && (low === 'auto' || low === 'default' || low === '3dconv' || low === '3d-conv')) {
     hit = lus[0] || null;
   }
@@ -1178,6 +1296,11 @@ export function _refreshChainedUpscaleUi(kind) {
       }
     });
     const hit = pipe.luEnabled ? _resolveBoundLatentUpscaler(st.latentUpscaler) : null;
+    const pxLu = kind === 'video' ? 'pv' : 'ps';
+    const isTaomate = pipe.luEnabled && (_isTaomateLu(st.latentUpscaler) || (String(st.latentUpscaler || '').toLowerCase() === 'auto' && _isTaomateLu(hit)));
+    document.getElementById(pxLu + 'LuStepsRow')?.classList?.toggle('hidden', !isTaomate);
+    const luStepsEl = document.getElementById(pxLu + 'LuSteps');
+    if (luStepsEl && document.activeElement !== luStepsEl) luStepsEl.value = String([1, 2].includes(Number(st.latentUpscalerSteps)) ? Number(st.latentUpscalerSteps) : 0);
     const bindHtml = !pipe.luEnabled
       ? ''
       : (hit
@@ -1239,8 +1362,8 @@ export function setLatentUpscaleEnabled(kind, enabled) {
     let nextLu = (st.latentUpscaler && st.latentUpscaler !== 'off') ? st.latentUpscaler : st.lastLatentUpscaler;
     if (!nextLu || nextLu === 'off') {
       const lus = appStatus?.models?.available_latent_upscalers || [];
-      const has3d = lus.some(u => u.variant === '3d_conv_v1' || !String(u.filename || '').toLowerCase().includes('lms'));
-      const hasLms = lus.some(u => u.variant === 'lms_v01' || String(u.filename || '').toLowerCase().includes('lms'));
+      const has3d = lus.some(u => u.variant === '3d_conv_v1' || (!_isTaomateLu(u) && !String(u.filename || '').toLowerCase().includes('lms')));
+      const hasLms = lus.some(u => u.variant === 'lms_v01' || (!_isTaomateLu(u) && String(u.filename || '').toLowerCase().includes('lms')));
       nextLu = has3d ? '3d_conv_v1' : (hasLms ? 'lms_v01' : (lus[0]?.filename || '3d_conv_v1'));
     }
     syncLatentUpscale(kind, 'latentUpscaler', nextLu);
@@ -1299,6 +1422,11 @@ export function syncLatentUpscale(kind, field, val) {
     }
   } else if (field === 'size') {
     st.latentUpscalerSize = String(val || '').trim();
+  } else if (field === 'steps') {
+    const s = Number(val);
+    st.latentUpscalerSteps = [1, 2].includes(s) ? s : 0;
+    const stEl = document.getElementById(px + 'LuSteps');
+    if (stEl && document.activeElement !== stEl) stEl.value = String(st.latentUpscalerSteps);
   }
   const lm = st.latentUpscalerMode || 'split';
   document.getElementById(px + 'LuSplitRow')?.classList?.toggle('hidden', lm !== 'split');
@@ -1599,6 +1727,7 @@ registerActions({
   _serializeExtraLoras,
   populateRefmodSelects,
   refreshCompatibilitySelects,
+  syncStepCacheKnobVisibility,
   updateImgEngineBadge,
   autoRecipeLabel,
   updateAutoRecipeLabel,

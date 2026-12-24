@@ -36,7 +36,7 @@ TELA_RELEASES_URL = "https://github.com/sfumato-ai/tela/releases"
 UPDATE_RESTART_EXIT_CODE = 42
 CHECK_CACHE_TTL_SEC = 6 * 3600
 MAX_BACKUPS = 3
-MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024  # 64 MB zip-bomb ceiling
+MAX_UNCOMPRESSED_BYTES = 512 * 1024 * 1024  # 512 MB ceiling for the bundled RTX20 engine
 
 ALLOWED_TOP_FILES: frozenset[str] = frozenset({
     "README.md",
@@ -47,11 +47,16 @@ ALLOWED_TOP_FILES: frozenset[str] = frozenset({
     "requirements.txt",
     "run_tela.py",
     "启动Tela创作中台.bat",
+    "启动Tela创作中台.sh",
 })
 
 ALLOWED_DIR_PREFIXES: tuple[str, ...] = (
     "studio/",
     "docs/",
+    "bin/",
+    "assets/",
+    "presets/",
+    "licenses/",
 )
 
 H3_SKILL_BUNDLE_FILES: frozenset[str] = frozenset({
@@ -94,10 +99,9 @@ REQUIRED_CORE_FILES: frozenset[str] = frozenset({
 })
 
 FORBIDDEN_DIR_PREFIXES: tuple[str, ...] = (
-    "bin/",
-    "presets/",
     "outputs/",
     "python_embeded/",
+    ".deps/",
     ".git/",
     ".keys/",
     "__pycache__/",
@@ -122,7 +126,7 @@ EXCLUDED_SUFFIXES: frozenset[str] = frozenset({
 })
 
 SHA256_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
-BACKUP_NAME_RE = re.compile(r"^backup_v([0-9]+\.[0-9]+\.[0-9]+)_(\d{8}_\d{6})\.zip$")
+BACKUP_NAME_RE = re.compile(r"^backup_v([0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?)_(\d{8}_\d{6})\.zip$")
 
 
 # ==============================================================================
@@ -143,11 +147,13 @@ def get_update_paths(root_dir: Path) -> dict[str, Path]:
     }
 
 
-def parse_semver(ver: str) -> tuple[int, int, int] | None:
-    m = re.search(r"(\d+)\.(\d+)\.(\d+)", ver or "")
+def parse_semver(ver: str) -> tuple[int, ...] | None:
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?", ver or "")
     if not m:
         return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    rev = int(m.group(4)) if m.group(4) is not None else 0
+    return (major, minor, patch, rev) if rev > 0 else (major, minor, patch)
 
 
 def compare_versions(a: str, b: str) -> int | None:
@@ -375,6 +381,7 @@ def evaluate_tela_compatibility(
     *,
     min_tela_version: str,
     best_tela_version: str,
+    os_name: str | None = None,
 ) -> dict[str, Any]:
     min_v = (min_tela_version or "0.4.21").strip().lstrip("vV")
     best_v = (best_tela_version or min_v).strip().lstrip("vV")
@@ -384,19 +391,22 @@ def evaluate_tela_compatibility(
     local_parsed = parse_semver(local_v)
     min_parsed = parse_semver(min_v) or (0, 4, 21)
     best_parsed = parse_semver(best_v) or min_parsed
+    eff_os = os_name if os_name is not None else os.name
+    tela_bin_label = "bin/tela.exe" if eff_os == "nt" else "bin/tela"
 
     if not tela_exists:
         status = "missing"
-        summary = f"未检测到 bin/tela.exe，建议安装最佳兼容版 Tela v{best_v} （最低完整功能要求 v{min_v}）。"
+        summary = f"未检测到 {tela_bin_label}，建议安装最佳兼容版 Tela v{best_v} （最低完整功能要求 v{min_v}）。"
     elif local_parsed is None:
         status = "unknown"
-        summary = f"已检测到 bin/tela.exe，但未能识别版本号；最佳兼容版本为 Tela v{best_v} （最低完整功能要求 v{min_v}）。"
+        summary = f"已检测到 {tela_bin_label}，但未能识别版本号；最佳兼容版本为 Tela v{best_v} （最低完整功能要求 v{min_v}）。"
     elif local_parsed < min_parsed:
         status = "upgrade_required"
-        summary = f"当前本机 Tela v{local_v} 低于完整功能要求 v{min_v}，建议升级 bin/tela.exe 至最佳兼容版 v{best_v}。"
+        summary = f"当前本机 Tela v{local_v} 低于完整功能要求 v{min_v}，建议升级 {tela_bin_label} 至最佳兼容版 v{best_v}。"
     elif local_parsed < best_parsed:
         status = "compatible_upgradable"
-        summary = f"当前本机 Tela v{local_v} 已完整兼容全部功能；推荐最佳兼容版 v{best_v} （含 Windows 冷启动提速与最新修复）。"
+        opt_note = "（含 Windows 冷启动提速与最新修复）" if eff_os == "nt" else "（含最新内核能力与稳定性修复）"
+        summary = f"当前本机 Tela v{local_v} 已完整兼容全部功能；推荐最佳兼容版 v{best_v} {opt_note}。"
     else:
         status = "optimal"
         summary = f"当前本机 Tela v{local_v} 已达到最佳兼容版本要求 （推荐 v{best_v}）。"
@@ -415,6 +425,36 @@ def evaluate_tela_compatibility(
 # ==============================================================================
 # Remote Release Fetching & Checksum Resolution
 # ==============================================================================
+def _pick_platform_release_zip(
+    assets: list[Any],
+    *,
+    os_name: str | None = None,
+) -> dict[str, Any] | None:
+    eff_os = os_name if os_name is not None else os.name
+    zips: list[dict[str, Any]] = []
+    for a in assets or []:
+        if not isinstance(a, dict):
+            continue
+        low = str(a.get("name") or "").lower()
+        if low.startswith("tela-h3-studio-") and low.endswith(".zip"):
+            zips.append(a)
+    if not zips:
+        return None
+    if eff_os != "nt":
+        for a in zips:
+            if "linux" in str(a.get("name") or "").lower():
+                return a
+        for a in zips:
+            if "win" not in str(a.get("name") or "").lower():
+                return a
+        return zips[0]
+    for a in zips:
+        low = str(a.get("name") or "").lower()
+        if "linux" not in low and "macos" not in low and "darwin" not in low:
+            return a
+    return zips[0]
+
+
 def _parse_sha256sums_text(text: str, asset_name: str) -> str:
     for line in (text or "").splitlines():
         line = line.strip()
@@ -540,7 +580,7 @@ def check_remote_release(
         release_notes = str(release_data.get("body") or "").strip()
         assets = release_data.get("assets") or []
 
-        zip_asset = None
+        zip_asset = _pick_platform_release_zip(assets)
         manifest_asset = None
         sums_asset = None
         for a in assets:
@@ -548,9 +588,7 @@ def check_remote_release(
                 continue
             name = str(a.get("name") or "")
             low = name.lower()
-            if low.startswith("tela-h3-studio-") and low.endswith(".zip"):
-                zip_asset = a
-            elif low == "update-manifest.json":
+            if low == "update-manifest.json":
                 manifest_asset = a
             elif low in ("sha256sums.txt", "sha256sums"):
                 sums_asset = a

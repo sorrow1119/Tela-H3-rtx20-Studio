@@ -147,8 +147,6 @@ def scan_models_directory(
     parsed_ver = _parse_ver_tuple(tela_version)
     unpruned_ok = parsed_ver is not None and parsed_ver >= (0, 5, 21)
     search_roots = _collect_search_roots(models_dir, extra_roots)
-    legacy_sm75 = gpu_cc == 75 and _parse_ver_tuple(tela_version) == (0, 4, 27)
-
     result: dict[str, Any] = {
         "models_dir": str(models_dir) if models_dir else "",
         "exists": bool(models_dir and models_dir.is_dir()),
@@ -191,9 +189,6 @@ def scan_models_directory(
             entry["installed"] = False
             entry["matched_file"] = ""
             entry["from_fallback"] = False
-            if legacy_sm75 and item.get("legacy_sm75_incompatible"):
-                entry["compatible"] = False
-                entry["incompatible_reason"] = item.get("incompatible_reason", "wawo sm_75 backend requires the INT8 ConvRot text encoder")
             result["catalog"].append(entry)
         return result
 
@@ -218,18 +213,6 @@ def scan_models_directory(
     flat_claimed_non_lora: set[str] = set()
 
     for item in MODEL_CATALOG:
-        if legacy_sm75 and item.get("legacy_sm75_incompatible"):
-            entry = dict(item)
-            entry.update({
-                "installed": False,
-                "matched_file": "",
-                "abs_path": "",
-                "from_fallback": False,
-                "compatible": False,
-                "incompatible_reason": item.get("incompatible_reason", "wawo sm_75 backend requires the INT8 ConvRot text encoder"),
-            })
-            result["catalog"].append(entry)
-            continue
         candidates = [item["filename"]] + list(item.get("alt_filenames", []))
         cand_set = {c.lower() for c in candidates}
         matched = ""
@@ -406,7 +389,11 @@ def scan_models_directory(
         lora_dir = _cat_base(root, "loras")
         for p in _root_cat_files(root, "loras"):
             rel_name = p.name if p.parent == lora_dir else str(p.relative_to(lora_dir)).replace("\\", "/")
-            dedupe_key = rel_name.lower() if p.name.lower() == "diffusion_pytorch_model.safetensors" else p.name.lower()
+            dedupe_key = (
+                rel_name.lower()
+                if p.name.lower() in ("diffusion_pytorch_model.safetensors", "adapter.safetensors")
+                else p.name.lower()
+            )
             st_size = p.stat().st_size
             if dedupe_key in seen_loras or st_size <= 1024 * 1024:
                 continue
@@ -481,16 +468,6 @@ def scan_models_directory(
         te_dir = _cat_base(root, "text_encoders")
         for p in _root_cat_files(root, "text_encoders"):
             te_key = p.name.lower()
-            if legacy_sm75 and te_key == "qwen3vl_32b_minimax_h3_int4.safetensors":
-                result["incompatible_dit"].append({
-                    "filename": f"text_encoders/{p.name}",
-                    "size_gb": round(p.stat().st_size / (1024**3), 2),
-                    "role": "text_encoder",
-                    "precision": "w4a8",
-                    "compatible": False,
-                    "reason": "wawo tela v0.4.27 RTX20xx/sm_75 requires qwen3vl_32b_minimax_h3_int8_convrot.safetensors",
-                })
-                continue
             if te_key in seen_te or p.stat().st_size < 100 * 1024 * 1024:
                 continue
             th = inspect_text_encoder_header(p, gpu_cc=gpu_cc, allow_ampere_nvfp4=ampere_nvfp4_ok)
@@ -609,29 +586,41 @@ def scan_models_directory(
                     "from_fallback": is_fb,
                 })
 
-    # 5c. Scan latent_upscale_models/ (tela v0.5.20+ 3D-Conv latent upscalers)
+    # 5c. Scan latent_upscale_models/ (tela v0.5.20+ 3D-Conv & v0.5.24+ TaoMate-RefVSR latent upscalers)
     seen_lu: set[str] = set()
     for root, is_fb in search_roots:
         lu_dir = _cat_base(root, "latent_upscale_models")
         for p in _root_cat_files(root, "latent_upscale_models"):
-            lkey = p.name.lower()
+            rel_lu = p.name if p.parent == lu_dir else str(p.relative_to(lu_dir)).replace("\\", "/")
+            lkey = rel_lu.lower() if p.name.lower() == "upsampler.safetensors" else p.name.lower()
             if lkey in seen_lu or p.stat().st_size < 1024 * 1024:
                 continue
             lh = inspect_latent_upscaler_header(p)
             if not lh.get("is_latent_upscaler"):
                 continue
-            rel_lu = p.name if p.parent == lu_dir else str(p.relative_to(lu_dir)).replace("\\", "/")
             if lh["valid"]:
                 seen_lu.add(lkey)
-                is_lms = "lms" in rel_lu.lower()
+                lu_low = rel_lu.lower()
+                is_refvsr = (
+                    "taomate" in lu_low
+                    or "refvsr" in lu_low
+                    or p.name.lower() == "upsampler.safetensors"
+                )
+                is_lms = (not is_refvsr) and ("lms" in lu_low)
+                variant = "taomate_refvsr" if is_refvsr else ("lms_v01" if is_lms else "3d_conv_v1")
+                label = (
+                    "TaoMate-RefVSR 2K (RefVSR)"
+                    if is_refvsr
+                    else ("H3 LMS v0.1 (锐度增强)" if is_lms else "H3 3D-Conv v1 (自然通用)")
+                )
                 result["available_latent_upscalers"].append({
                     "filename": rel_lu,
                     "abs_path": str(p),
                     "size_gb": round(p.stat().st_size / (1024**3), 2),
                     "channels": lh["channels"],
                     "precision": lh["precision"],
-                    "variant": "lms_v01" if is_lms else "3d_conv_v1",
-                    "label": "H3 LMS v0.1 (锐度增强)" if is_lms else "H3 3D-Conv v1 (自然通用)",
+                    "variant": variant,
+                    "label": label,
                     "from_fallback": is_fb,
                     "source_root": str(root),
                 })

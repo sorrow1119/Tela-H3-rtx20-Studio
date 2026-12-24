@@ -25,8 +25,6 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "ms_path": None,
         "hf_repo": "sfumato-ai/MiniMax-H3-INT4",
         "hf_path": "text_encoders/qwen3vl_32b_minimax_h3_int4.safetensors",
-        "legacy_sm75_incompatible": True,
-        "incompatible_reason": "wawo tela v0.4.27 RTX20xx/sm_75 requires the INT8 ConvRot text encoder",
     },
     {
         "id": "qwen3vl_nvfp4_awq",
@@ -429,6 +427,22 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "hf_path": "loras/pika_h3_flex_ref2va_v1_bf16.safetensors",
     },
     {
+        "id": "lora_reframe_h3_v1",
+        "name": "ReFrameVideo 视频扩画幅与局部救片 LoRA (Ref2VA)",
+        "category": "loras",
+        "filename": "ReFrameVideo-H3-LoRA-v1.safetensors",
+        "alt_filenames": [],
+        "size_gb": 0.56,
+        "group": "lora",
+        "role": "ref2va",
+        "badge": "扩画幅/救片",
+        "desc": "MiniMax-H3 Ref2VA 扩画幅与局部去杂物专用 LoRA（需叠挂 Pika Ref2VA 6步加速，遵循 MiniMax H3 Community License；真人写实/稳机位慢推摇效果最佳）。",
+        "ms_repo": "VoidEclipseAI/ReFrameVideo-LoRA",
+        "ms_path": "ReFrameVideo-H3-LoRA-v1.safetensors",
+        "hf_repo": "VoidEclipseAI/MiniMax-H3-ReFrame-VideoInpainting-LoRA",
+        "hf_path": "ReFrameVideo-H3-LoRA-v1.safetensors",
+    },
+    {
         "id": "lora_lightx2v_fl2va_8step",
         "name": "LightX2V 8 步文生/首尾帧加速 LoRA (官方首推)",
         "category": "loras",
@@ -449,7 +463,7 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "name": "Pika Flex 6 步文生视频加速 LoRA",
         "category": "loras",
         "filename": "pika_h3_flex_fl2va_v1_bf16.safetensors",
-        "alt_filenames": ["pika_h3_flex_turbo_8step_hd_fl2va.safetensors"],
+        "alt_filenames": ["pika_h3_flex_turbo_8step_hd_fl2va.safetensors", "pika_h3_flex_ref2va_v1_bf16.safetensors"],
         "size_gb": 1.96,
         "group": "lora",
         "role": "fl2va",
@@ -637,6 +651,41 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "hf_path": "latent_upscaler/h3_upscaler_lms_v0.1.safetensors",
     },
     {
+        "id": "latent_upscaler_taomate_refvsr",
+        "name": "TaoMate-RefVSR 2K 潜空间放大器 (BF16)",
+        "category": "latent_upscale_models",
+        "filename": "taomate_refvsr_upsampler.safetensors",
+        "alt_filenames": ["upsampler.safetensors"],
+        "size_gb": 1.38,
+        "group": "advanced",
+        "role": "latent_upscaler",
+        "variant": "taomate_refvsr",
+        "precision": "bf16",
+        "badge": "2K 原生放大 · v0.5.24+",
+        "desc": "tela v0.5.24+ 原生 TaoMate-RefVSR 潜空间放大器（1~2 步生成清晰 2K 细节；建议搭配 TaoMate-RefVSR Adapter LoRA）。",
+        "ms_repo": None,
+        "ms_path": None,
+        "hf_repo": "TaoLiveAIGC/TaoMate-RefVSR",
+        "hf_path": "upsampler.safetensors",
+    },
+    {
+        "id": "lora_taomate_refvsr_adapter",
+        "name": "TaoMate-RefVSR 2K Adapter LoRA (BF16)",
+        "category": "loras",
+        "filename": "taomate_refvsr_adapter.safetensors",
+        "alt_filenames": ["adapter.safetensors"],
+        "size_gb": 2.48,
+        "group": "advanced",
+        "role": "ref2va",
+        "precision": "bf16",
+        "badge": "RefVSR 配套 · v0.5.24+",
+        "desc": "TaoMate-RefVSR 配套 Ref2VA 适配器（在图生视频与 2K 精修放大阶段提升细节保真度与一致锐度）。",
+        "ms_repo": None,
+        "ms_path": None,
+        "hf_repo": "TaoLiveAIGC/TaoMate-RefVSR",
+        "hf_path": "adapter.safetensors",
+    },
+    {
         "id": "controlnet_union_v2_int8",
         "name": "MiniMax-H3 Fun ControlNet-Union v2 剪枝版 (INT8 ConvRot)",
         "category": "model_patches",
@@ -756,6 +805,9 @@ H3_FILENAME_HINTS = (
     "anyflow",
     "fasth3",
     "omniref",
+    "taomate",
+    "refvsr",
+    "reframe",
 )
 
 LEGAL_TELA_LORA_SUFFIXES = (
@@ -777,11 +829,7 @@ def build_bundle_model_ids(precision: str, playstyles: list[str], gpu_cc: int = 
     if prec not in ("nvfp4", "int4", "int8"):
         prec = "nvfp4" if gpu_cc >= 120 else "int4"
 
-    if gpu_cc == 75:
-        # wawo's v0.4.27 sm_75 port accepts the INT8 ConvRot encoder and
-        # rejects the official INT4 encoder even when DiT remains INT4.
-        text_enc_id = "qwen3vl_int8"
-    elif prec == "nvfp4":
+    if prec == "nvfp4":
         text_enc_id = "qwen3vl_nvfp4_awq"
     elif prec == "int4":
         text_enc_id = "qwen3vl_int4"
@@ -797,7 +845,7 @@ def build_bundle_model_ids(precision: str, playstyles: list[str], gpu_cc: int = 
         "upscale_seedvr2_3b",
         "upscale_seedvr2_7b",
     }
-    addon_playstyles = chosen & {"latent_upscaler", "latent_upscaler_lms", "controlnet_v2"}
+    addon_playstyles = chosen & {"latent_upscaler", "latent_upscaler_lms", "controlnet_v2", "reframe"}
     if not base_playstyles and not upscale_playstyles and not addon_playstyles:
         base_playstyles = {"swap"}
 
@@ -854,6 +902,8 @@ def build_bundle_model_ids(precision: str, playstyles: list[str], gpu_cc: int = 
         ids.append("latent_upscaler_lms_v01")
     if "controlnet_v2" in addon_playstyles:
         ids.append("controlnet_union_v2_int8")
+    if "reframe" in addon_playstyles:
+        ids.extend(["lora_reframe_h3_v1", "lora_pika_ref2va_6step"])
 
     # Deduplicate preserving order
     seen: set[str] = set()

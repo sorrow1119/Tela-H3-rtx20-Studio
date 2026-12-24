@@ -13,6 +13,7 @@ from studio.compilers.media_grid import (
     HARD_SINGLE_WINDOW_FRAMES,
     MAX_SAFE_SINGLE_PASS_SECONDS,
     MULTISTEP_SAMPLERS,
+    PIKA_6STEP_KNOTS,
     _analyze_video_window_safety,
     _is_audio_path,
     _is_video_path,
@@ -27,6 +28,7 @@ from studio.compilers.media_grid import (
     infer_ckpt_precision,
     infer_ckpt_role,
     infer_lora_family,
+    infer_lora_role,
     parse_and_validate_pins,
     parse_extra_cli_args,
     probe_media_file,
@@ -41,6 +43,7 @@ from studio.compilers.solver_guards import (
     _add_conflict,
     _add_model_readiness,
     _audit_extra_cli_args,
+    _audit_host_ram_budget_guard,
     _build_chained_post_upscale_cmd,
     _compute_streaming_budget,
     _enrich_vram_plan_policy,
@@ -72,12 +75,20 @@ from studio.compilers.specs_features import (
     _resolve_guide_mp,
     _resolve_nested_catalog_vae,
     _validate_and_format_ref_list,
+    _validate_and_resolve_spectral,
     resolve_auto_checkpoint_and_lora,
     resolve_dwd_adapter,
+    resolve_lora_for_role,
     resolve_preview_cli_value,
     select_quant_and_lora_flags,
 )
-from studio.core.config_store import _fallback_model_roots, _normalize_gpu_limit, _normalize_text_quant
+from studio.core.config_store import (
+    _fallback_model_roots,
+    _normalize_gpu_limit,
+    _normalize_text_quant,
+    _normalize_video_codec,
+    _normalize_video_preset,
+)
 from studio.core.context import TELA_EXE, app_attr
 from studio.core.hardware_doctor import (
     _device_cli_flags,
@@ -110,81 +121,6 @@ class _CompilerRuntimeContext:
     gpu_limit: int
     models_args: list[str]
     raw_doc_caps: dict[str, Any] | None
-
-
-# wawo v0.4.27 is intentionally driven from the legacy package layout. Keep
-# this list limited to switches absent from the live `render --help` probe;
-# `--window-frames` is deliberately not listed because this wawo binary accepts
-# it and uses it for long clips.
-_WAWO_UNSUPPORTED_RENDER_FLAGS = {
-    "--spark", "--spark-tau", "--spark-warmup", "--spark-min-rows", "--spark-topk",
-    "--spark-reblock-reuse", "--gpu-limit", "--text-encoder", "--video-vae",
-    "--video-vae-decode", "--audio-vae", "--ram-budget", "--spill-dir",
-    "--upscaler", "--latent-upscaler", "--controlnet", "--control", "--dial",
-    "--guidance", "--slg", "--refiner-residency", "--metadata", "--stop-after-step",
-    "--resume-step", "--step-cache", "--step-cache-thresh", "--encode-cache",
-    "--reuse-blocks", "--refiner", "--refiner-steps", "--refiner-strength",
-}
-_WAWO_WINDOW_FLAGS = {"--window-frames", "--window-overlap", "--window-rope", "--window-blend"}
-
-
-def _wawo_tokenizer_path(tela_exe: Path | str | None = None) -> str:
-    """Return an absolute tokenizer directory only after required files exist."""
-    exe = Path(tela_exe or TELA_EXE).expanduser()
-    try:
-        exe = exe.resolve()
-    except OSError:
-        exe = Path(exe)
-    candidates = (
-        exe.parent / "qwen2-tokenizer",
-        exe.parent.parent / "assets" / "qwen2-tokenizer",
-    )
-    for candidate in candidates:
-        if candidate.is_dir() and all((candidate / name).is_file() for name in ("vocab.json", "merges.txt")):
-            return str(candidate.resolve())
-    return ""
-
-
-def _filter_wawo_extra_tokens(tokens: list[str], tela_caps: dict[str, Any]) -> list[str]:
-    """Drop only known 0.5.x-only switches; preserve supported window flags."""
-    if not tela_caps.get("legacy_wawo_sm75"):
-        return list(tokens)
-    supported = {str(x).lower() for x in (tela_caps.get("supported_flags") or [])}
-    out: list[str] = []
-    i = 0
-    while i < len(tokens):
-        tok = str(tokens[i])
-        low = tok.lower()
-        unsupported = low in _WAWO_UNSUPPORTED_RENDER_FLAGS
-        if low in _WAWO_WINDOW_FLAGS and supported and low not in supported:
-            unsupported = True
-        if unsupported:
-            i += 1
-            if i < len(tokens) and not str(tokens[i]).startswith("--"):
-                i += 1
-            continue
-        out.append(tok)
-        i += 1
-    return out
-
-
-def _add_wawo_tokenizer(cmd: list[str], tela_caps: dict[str, Any], tela_exe: Path | str | None = None) -> list[str]:
-    """Add the explicit tokenizer path required by the wawo package layout."""
-    if not tela_caps.get("legacy_wawo_sm75") or "--tokenizer" in cmd:
-        return cmd
-    tokenizer = _wawo_tokenizer_path(tela_exe)
-    if not tokenizer:
-        return cmd
-    try:
-        render_idx = cmd.index("render")
-    except ValueError:
-        return cmd
-    return cmd[: render_idx + 1] + ["--tokenizer", tokenizer] + cmd[render_idx + 1 :]
-
-
-def _normalize_wawo_render_cmd(cmd: list[str], tela_caps: dict[str, Any], tela_exe: Path | str | None = None) -> list[str]:
-    filtered = _filter_wawo_extra_tokens(cmd, tela_caps)
-    return _add_wawo_tokenizer(filtered, tela_caps, tela_exe)
 
 
 def _build_compiler_context(
@@ -245,6 +181,44 @@ def _resolve_compiler_doctor_and_caps(
         spill_dir_supported=bool(caps.get("spill_dir", False)),
     )
     return caps, ram_flags
+
+
+_NVENC_PRESETS = ("p1", "p2", "p3", "p4", "p5", "p6", "p7")
+_X264_PRESETS = (
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+    "placebo",
+)
+
+
+def _build_video_codec_flags(cfg: dict[str, Any], caps: dict[str, Any] | None) -> list[str]:
+    """Emits `--video-codec` and `--video-preset` flags for video outputs when tela v0.5.24+ supports NVENC."""
+    if not isinstance(caps, dict) or not caps.get("video_codec_nvenc", False):
+        return []
+    vc = app_attr("_normalize_video_codec", _normalize_video_codec)(cfg.get("video_codec"))
+    vp = app_attr("_normalize_video_preset", _normalize_video_preset)(cfg.get("video_preset"))
+    flags: list[str] = []
+    if vc != "libx264":
+        flags += ["--video-codec", vc]
+    if vc == "h264_nvenc":
+        if not vp:
+            vp = "p4"
+        if vp in _NVENC_PRESETS:
+            flags += ["--video-preset", vp]
+    elif vc == "auto":
+        if vp:
+            flags += ["--video-preset", vp]
+    else:
+        if vp in _X264_PRESETS:
+            flags += ["--video-preset", vp]
+    return flags
 
 
 def _resolve_req_upscaler(
@@ -338,6 +312,7 @@ def _finalize_chained_upscale_commands(
     pix_fmt: str,
     conflicts: list[dict[str, Any]],
     preview_val: str = "on",
+    video_codec_flags: list[str] | None = None,
 ) -> tuple[dict[str, Any], bool, list[str], str, str]:
     """Finalizes `-o` and optional Pass-2 chained pixel-upscale command & display string."""
     stage_sizes = _compute_pipeline_stage_sizes(
@@ -381,6 +356,7 @@ def _finalize_chained_upscale_commands(
             crf=crf,
             pix_fmt=pix_fmt,
             preview_val=preview_val,
+            video_codec_flags=video_codec_flags,
         )
         cmd_display = (
             f"# [阶段 1/2 · 一采 + 潜空间二采 (SelfLift) → {stage_sizes['stage2_size']}]\n"
@@ -392,6 +368,210 @@ def _finalize_chained_upscale_commands(
         cmd += ["-o", out_path_str]
         cmd_display = _format_cmd_display(cmd)
     return stage_sizes, chained_two_pass, post_upscale_cmd, stage2_tmp_path, cmd_display
+
+
+def _resolve_and_validate_dual_pass(
+    req: Any,
+    *,
+    task_kind: str,
+    submode: str,
+    effective_ckpt: str,
+    valid_knots: str,
+    req_steps_in: int,
+    has_dwd: bool,
+    is_remake: bool,
+    is_dub: bool,
+    tela_caps: dict[str, Any],
+    scan: dict[str, Any],
+    conflicts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Validates and resolves Pass-2 settings for same-resolution dual-pass handoff."""
+    dp_on = bool(getattr(req, "dual_pass_enabled", False))
+    info: dict[str, Any] = {
+        "enabled": dp_on,
+        "active": False,
+        "split_step": 0,
+        "total_steps": 0,
+        "split_sigma": None,
+        "p2_sampler": "euler",
+        "p2_spark_mode": "off",
+        "p2_lora": "none",
+        "p2_lora_strength": 1.0,
+        "p2_extra_loras": [],
+    }
+    if not dp_on:
+        return info
+
+    if not tela_caps.get("selflift"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_requires_selflift",
+            layer="L0",
+            severity="error",
+            hard=True,
+            message="当前 tela 引擎不支持 `--stop-after-step` / `--resume-step`，无法启用同分辨率双采接力（请升级 bin/tela.exe 或关闭双采）。",
+            fix_label="关闭双采接力",
+            fix_patch={"dual_pass_enabled": False},
+        )
+        return info
+
+    if is_dub or is_remake or has_dwd or submode in ("inpaint", "shots"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_unsupported_submode",
+            layer="L3",
+            severity="error",
+            hard=True,
+            message="同分辨率双采接力不支持配音 / 局部重绘 / 分镜故事板 / Viggle Remake / pi-H3 DWD 模式，请关闭双采或切换回常规 / 首尾帧 / 多图参考模式。",
+            fix_label="关闭双采接力",
+            fix_patch={"dual_pass_enabled": False},
+        )
+        return info
+
+    knots_list = [x for x in (valid_knots or "").split(",") if x.strip()]
+    total_steps = (len(knots_list) - 1) if len(knots_list) >= 2 else int(req_steps_in or 0)
+    try:
+        split_step = int(getattr(req, "dual_pass_split_step", 0) or 0)
+    except (TypeError, ValueError):
+        split_step = 0
+    info["total_steps"] = total_steps
+    info["split_step"] = split_step
+
+    if total_steps < 2 or not (1 <= split_step < total_steps):
+        rec_split = max(1, total_steps - 3) if total_steps >= 2 else 1
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_invalid_split_step",
+            layer="L3",
+            severity="error",
+            hard=True,
+            message=(
+                f"双采切分步数 ({split_step}) 无效：需满足 1 ≤ 切分步数 < 总步数 ({total_steps})。"
+                if total_steps >= 2
+                else "启用同分辨率双采需先指定 ≥2 步的总步数或手动 Sigmas (--knots)。"
+            ),
+            **(
+                {"fix_label": f"设为 {rec_split} 步切分", "fix_patch": {"dual_pass_split_step": rec_split}}
+                if total_steps >= 2
+                else {"fix_label": "关闭双采接力", "fix_patch": {"dual_pass_enabled": False}}
+            ),
+        )
+        return info
+
+    if len(knots_list) >= 2 and split_step < len(knots_list):
+        try:
+            info["split_sigma"] = float(knots_list[split_step])
+        except ValueError:
+            info["split_sigma"] = None
+
+    ckpt_role = infer_ckpt_role(effective_ckpt)
+    role_want = "fl2va" if ckpt_role == "fl2va" else ("ref2va" if ckpt_role == "ref2va" else ("fl2va" if "fl2va" in effective_ckpt.lower() else "ref2va"))
+    loras_avail = scan.get("available_loras", []) if isinstance(scan, dict) else []
+    p2_raw_lora = str(getattr(req, "dual_pass_lora", "none") or "none").strip()
+    p2_lora = resolve_lora_for_role(
+        loras_avail,
+        p2_raw_lora,
+        role_want,
+        ckpt_name=effective_ckpt,
+        prefer_role=role_want,
+        allow_same_family_role_map=True,
+    )
+    p2_lora_role = infer_lora_role(p2_lora)
+    if p2_lora and p2_lora.lower() not in ("none", "auto") and p2_lora_role in ("fl2va", "ref2va") and ckpt_role in ("fl2va", "ref2va") and p2_lora_role != ckpt_role:
+        _add_conflict(
+            conflicts,
+            cid="lora_ckpt_role_mismatch",
+            layer="L3",
+            severity="error",
+            hard=False,
+            message=f"底座是 {ckpt_role.upper()}，但二采主 LoRA `{p2_lora}` 属于 {p2_lora_role.upper()} 路线，跨线混挂会导致画面崩坏。",
+            fix_label="二采主 LoRA 切回无",
+            fix_patch={"dual_pass_lora": "none"},
+            expert_override=bool(getattr(req, "expert_override", False)),
+        )
+
+    res_spec_fn = app_attr("resolve_model_cli_spec", resolve_model_cli_spec)
+    p2_extra_raw = getattr(req, "dual_pass_extra_loras", None)
+    p2_extra = _normalize_extra_loras(
+        p2_extra_raw if isinstance(p2_extra_raw, list) else None,
+        default_mode=getattr(req, "lora_mode", "auto"),
+        primary_lora=p2_lora,
+    )
+    for ex in p2_extra:
+        ex["cli_file"] = res_spec_fn(ex["file"], loras_avail)
+
+    p2_samp = str(getattr(req, "dual_pass_sampler", "euler") or "euler").strip().lower()
+    p2_spark = str(getattr(req, "dual_pass_spark_mode", "off") or "off").strip().lower()
+    if p2_spark not in ("off", "on", "auto"):
+        p2_spark = "off"
+    try:
+        p2_str = round(max(0.0, min(2.0, float(getattr(req, "dual_pass_lora_strength", 1.0) if getattr(req, "dual_pass_lora_strength", None) is not None else 1.0))), 3)
+    except (TypeError, ValueError):
+        p2_str = 1.0
+
+    info.update({
+        "active": True,
+        "p2_sampler": p2_samp or "euler",
+        "p2_spark_mode": p2_spark,
+        "p2_lora": p2_lora or "none",
+        "p2_lora_strength": p2_str,
+        "p2_extra_loras": p2_extra,
+    })
+    return info
+
+
+def _finalize_dual_pass_commands(
+    cmd_prefix: list[str],
+    flags_p1: list[str],
+    flags_p2: list[str],
+    common_tail: list[str],
+    *,
+    dp_info: dict[str, Any],
+    out_path_str: str,
+    is_preview: bool,
+    upscaler_spec: str,
+) -> tuple[list[str], list[str], str, str]:
+    """Builds paired Pass-1 (--stop-after-step) and Pass-2 (--canvas + --resume-step) CLI commands."""
+    split_s = int(dp_info["split_step"])
+    total_s = int(dp_info["total_steps"])
+    if is_preview:
+        latent_path = "<pass1_latent.safetensors>"
+    else:
+        out_p = Path(out_path_str)
+        latent_path = str(out_p.with_name(f"{out_p.stem}_p1_latent.safetensors"))
+
+    cmd_p1 = [
+        *cmd_prefix,
+        *flags_p1,
+        *common_tail,
+        "--stop-after-step",
+        str(split_s),
+        "-o",
+        latent_path,
+    ]
+    cmd_p2 = [
+        *cmd_prefix,
+        *flags_p2,
+        *common_tail,
+        "--canvas",
+        latent_path,
+        "--resume-step",
+        str(split_s),
+        "--denoise",
+        "1.0",
+    ]
+    if upscaler_spec:
+        cmd_p2 += ["--upscaler", upscaler_spec]
+    cmd_p2 += ["-o", out_path_str]
+
+    sig_txt = f" · σ={dp_info['split_sigma']:g}" if dp_info.get("split_sigma") is not None else ""
+    cmd_display = (
+        f"# [阶段 1/2 · 同分辨率一采 (0→{split_s}/{total_s} 步{sig_txt})]\n"
+        f"{_format_cmd_display(cmd_p1)}\n"
+        f"# [阶段 2/2 · 同分辨率二采 ({split_s}→{total_s}/{total_s} 步 · {dp_info['p2_sampler']} · Spark={dp_info['p2_spark_mode']})]\n"
+        f"{_format_cmd_display(cmd_p2)}"
+    )
+    return cmd_p1, cmd_p2, latent_path, cmd_display
 
 
 def _build_compiled_plan_envelope(
@@ -410,7 +590,7 @@ def _build_compiled_plan_envelope(
         "cmd": cmd,
     }
     if extra_fields:
-        for k in ("post_upscale_cmd", "stage2_tmp_path"):
+        for k in ("post_upscale_cmd", "stage2_tmp_path", "dual_pass_cmd", "dual_pass_latent_path"):
             if k in extra_fields:
                 out[k] = extra_fields[k]
     out["cmd_display"] = cmd_display
@@ -680,6 +860,22 @@ def compile_video_plan(
     is_dub = (submode == "dub") or bool(dub_p)
     extend_p = (getattr(req, "extend_clip", "") or "").strip()
     is_extend = (submode == "extend") or bool(extend_p)
+    reframe_mode = (getattr(req, "reframe_mode", "") or "").strip().lower()
+    is_reframe = (not is_dub and submode == "inpaint" and reframe_mode in ("outpaint", "erase"))
+    if is_reframe:
+        if reframe_mode == "outpaint":
+            rf_asp = (getattr(req, "reframe_target_aspect", "") or req.aspect or "16:9").strip()
+            target_size = resolve_video_size(rf_asp, req.mp or "0.98", req.size or "")
+            tw, th = [int(x) for x in target_size.split("x")]
+        else:
+            rf_src_p = (req.canvas_path or "").strip()
+            if rf_src_p and Path(rf_src_p).is_file():
+                rf_meta = app_attr("probe_media_file", probe_media_file)(Path(rf_src_p))
+                rw = int(rf_meta.get("width") or 0)
+                rh = int(rf_meta.get("height") or 0)
+                if rw > 0 and rh > 0:
+                    tw, th = align32(rw), align32(rh)
+                    target_size = f"{tw}x{th}"
 
     if is_dub and dub_p and Path(dub_p).is_file():
         dub_meta = app_attr("probe_media_file", probe_media_file)(Path(dub_p))
@@ -748,6 +944,35 @@ def compile_video_plan(
     req_knots_in = req.knots
     req_shift_in = req.shift
     req_cfg_in = float(req.cfg if req.cfg is not None else 1.0)
+    eff_lora_mode = req.lora_mode
+    reframe_lora_found = ""
+    reframe_pika_found = ""
+    if is_reframe:
+        avail_loras_rf = scan_vid.get("available_loras", [])
+        reframe_lora_found = next(
+            (str(l.get("filename") or "") for l in avail_loras_rf if "reframe" in str(l.get("filename") or "").lower()),
+            "",
+        )
+        reframe_pika_found = next(
+            (
+                str(l.get("filename") or "")
+                for l in avail_loras_rf
+                if "pika" in str(l.get("filename") or "").lower() and str(l.get("role") or "").lower() == "ref2va"
+            ),
+            "",
+        ) or next(
+            (str(l.get("filename") or "") for l in avail_loras_rf if "pika" in str(l.get("filename") or "").lower()),
+            "",
+        )
+        req_lora_in = reframe_lora_found or "ReFrameVideo-H3-LoRA-v1.safetensors"
+        eff_lora_mode = "branch"
+        if not req.expert_override:
+            if (req_sampler_in or "").strip().lower() in ("", "auto", "lcm"):
+                req_sampler_in = "res_multistep"
+            if not (req_knots_in or "").strip() and req_steps_in in (0, 6):
+                req_knots_in = PIKA_6STEP_KNOTS
+                req_steps_in = 0
+            req_cfg_in = 1.0
     raw_shots_list = req.shots if isinstance(req.shots, list) else []
     if submode == "shots" and follow_first and raw_shots_list and isinstance(raw_shots_list[0], dict):
         sh0 = raw_shots_list[0]
@@ -777,6 +1002,7 @@ def compile_video_plan(
         shot_has_refs = bool(
             img_refs
             or vid_refs
+            or aud_refs
             or refmod_entries
             or any(isinstance(sh, dict) and (sh.get("refmod") or sh.get("refmods") or sh.get("ref")) for sh in raw_shots_list)
         )
@@ -816,9 +1042,17 @@ def compile_video_plan(
         getattr(req, "extra_loras", None),
         legacy_lora2=req.lora2,
         legacy_lora2_strength=req.lora2_strength,
-        default_mode=req.lora_mode,
+        default_mode=eff_lora_mode,
         primary_lora=effective_lora,
     )
+    if is_reframe:
+        pika_entry_name = reframe_pika_found or "pika_h3_flex_ref2va_v1_bf16.safetensors"
+        if not any("pika" in str(x.get("file") or "").lower() for x in vid_extra_loras):
+            vid_extra_loras.insert(0, {"file": pika_entry_name, "strength": 1.0, "mode": "branch"})
+        else:
+            for ex in vid_extra_loras:
+                if "pika" in str(ex.get("file") or "").lower():
+                    ex["mode"] = "branch"
     for ex in vid_extra_loras:
         ex["cli_file"] = res_spec_fn(ex["file"], scan_vid.get("available_loras", []))
 
@@ -829,7 +1063,7 @@ def compile_video_plan(
         effective_lora=effective_lora,
         lora2_file=req.lora2,
         extra_loras=vid_extra_loras,
-        lora_mode=req.lora_mode,
+        lora_mode=eff_lora_mode,
         dwd_adapter=resolved_dwd,
         dit_quant=req.dit_quant,
         text_quant=text_quant,
@@ -848,6 +1082,8 @@ def compile_video_plan(
         expert_override=bool(req.expert_override),
         tela_caps=ctx.raw_doc_caps,
         scan=scan_vid,
+        has_keyframes=bool((req.first_frame or "").strip() or (req.last_frame or "").strip()),
+        dual_pass_enabled=bool(getattr(req, "dual_pass_enabled", False)),
     )
 
     if (req.aspect or "").strip().lower() == "custom" and (tw * th) / 1_000_000.0 > 2.2:
@@ -879,7 +1115,8 @@ def compile_video_plan(
     all_vid_refs = [x for x in items if _is_video_path(x)] if submode == "multiref" else vid_refs
     all_aud_refs = [x for x in items if _is_audio_path(x)] if submode == "multiref" else aud_refs
     if submode == "multiref":
-        if not is_preview and not items and not refmod_entries:
+        has_kf_mr = bool(req.first_frame.strip() or req.last_frame.strip())
+        if not is_preview and not items and not refmod_entries and not has_kf_mr:
             _add_conflict(conflicts, cid="multiref_empty", layer="L1", severity="error", hard=True, message="多参模式下请至少添加 1 个参考素材或 RefMod 模块。")
         bad_aac = [x for x in items if Path(_split_ref_item_spec(x)[0]).suffix.lower() == ".aac"]
         if bad_aac:
@@ -915,7 +1152,41 @@ def compile_video_plan(
 
     mask_p = (req.mask_path or "").strip()
     denoise_val = float(req.denoise if req.denoise is not None else 0.85)
+    if is_reframe and not req.expert_override:
+        denoise_val = 1.0
     if submode == "inpaint":
+        if is_reframe:
+            if not reframe_lora_found:
+                _add_conflict(
+                    conflicts,
+                    cid="reframe_lora_missing",
+                    layer="L2",
+                    severity="error",
+                    hard=True,
+                    message="ReFrame 扩画幅/局部救片需要安装 ReFrameVideo-H3-LoRA-v1.safetensors，请先在「模型管家」下载。",
+                )
+            if not reframe_pika_found:
+                _add_conflict(
+                    conflicts,
+                    cid="reframe_pika_lora_missing",
+                    layer="L2",
+                    severity="error",
+                    hard=True,
+                    message="ReFrame 6步极速重绘需要叠挂 Pika Ref2VA 加速 LoRA，请先在「模型管家」补齐。",
+                )
+            if (
+                bool(getattr(req, "reframe_auto_first_frame", True))
+                and not (getattr(req, "reframe_first_frame_path", "") or "").strip()
+                and not bool(scan_vid.get("has_h3_image_dit"))
+            ):
+                _add_conflict(
+                    conflicts,
+                    cid="reframe_no_h3_image",
+                    layer="L1",
+                    severity="warn",
+                    hard=False,
+                    message="未检测到 H3-Image 首帧模型，执行时将跳过自动首帧补全（仍可生成，下载 H3-Image 可显著提升稳定性）。",
+                )
         if not ver_at_least(tela_ver, (0, 5, 0)):
             _add_conflict(conflicts, cid="inpaint_requires_050", layer="L0", severity="error", hard=True, message=f"局部重绘 (--canvas) 需 tela v0.5.0+（当前为 tela {tela_ver}）。")
         if not canvas_p and not is_preview:
@@ -1125,13 +1396,30 @@ def compile_video_plan(
         tela_version=tela_ver,
         refiner_host=refiner_host_vid,
     )
+    app_attr("_audit_host_ram_budget_guard", _audit_host_ram_budget_guard)(conflicts, cfg, doc)
 
-    use_window = bool(vplan["use_window"]) and not is_dub
-    if is_dub:
+    dp_info_vid = _resolve_and_validate_dual_pass(
+        req,
+        task_kind="video",
+        submode=submode,
+        effective_ckpt=effective_ckpt,
+        valid_knots=valid_knots,
+        req_steps_in=req_steps_in,
+        has_dwd=has_dwd,
+        is_remake=False,
+        is_dub=is_dub,
+        tela_caps=tela_caps_vid,
+        scan=scan_vid,
+        conflicts=conflicts,
+    )
+    dp_active_vid = bool(dp_info_vid.get("active"))
+
+    use_window = bool(vplan["use_window"]) and not is_dub and not dp_active_vid
+    if is_dub or dp_active_vid:
         vplan["use_window"] = False
     wf = int(vplan["window_frames"])
     wo = int(vplan["window_overlap"])
-    actual_windows = 1 if is_dub else int(vplan.get("actual_windows") or 1)
+    actual_windows = 1 if (is_dub or dp_active_vid) else int(vplan.get("actual_windows") or 1)
 
     if use_window and len(all_vid_refs) > 1 and not mv_win_supported:
         _add_conflict(
@@ -1464,7 +1752,7 @@ def compile_video_plan(
             elif not vid_refs and not aud_refs:
                 audio_arg = "generate"
         elif submode == "inpaint" and audio_arg == "auto":
-            audio_arg = canvas_p or "generate"
+            audio_arg = (("<rough_cut.mp4>" if (is_reframe and is_preview and not canvas_p.lower().endswith("rough_cut.mp4")) else canvas_p) or "generate")
         elif len(aud_refs) >= 2 and audio_arg not in ("generate", "none"):
             audio_arg = "generate"
 
@@ -1495,6 +1783,10 @@ def compile_video_plan(
             fix_patch={"spark_reblock_reuse": "on"},
         )
 
+    is_unlimited_vid = (
+        str(cfg.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+        or str(vplan.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+    )
     flags = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
         effective_ckpt,
         effective_lora,
@@ -1511,8 +1803,8 @@ def compile_video_plan(
         cuda_graph=req.cuda_graph,
         ref_vlm_drop=req.ref_vlm_drop,
         ref_cache=req.ref_cache,
-        lora_strength=req.lora_strength,
-        lora_mode=req.lora_mode,
+        lora_strength=1.0 if is_reframe else req.lora_strength,
+        lora_mode=eff_lora_mode,
         lora2_file=req.lora2,
         lora2_strength=req.lora2_strength,
         extra_loras=vid_extra_loras,
@@ -1531,7 +1823,7 @@ def compile_video_plan(
         step_cache_thresh=req.step_cache_thresh,
         text_encoder=req.text_encoder,
         is_video=True,
-        explicit_vram_budget=vplan["vram_budget"],
+        explicit_vram_budget="" if is_unlimited_vid else vplan["vram_budget"],
         cli_lora_file=cli_lora,
         cli_lora2_file=cli_lora2,
         cli_dwd_adapter="" if is_dub else cli_dwd,
@@ -1539,7 +1831,7 @@ def compile_video_plan(
         cli_video_vae=cli_vvae,
         cli_video_vae_decode=cli_vvae_dec,
         cli_audio_vae=cli_avae,
-        skip_auto_vram_cap=not bool(vplan["vram_budget"]),
+        skip_auto_vram_cap=True if is_unlimited_vid else not bool(vplan["vram_budget"]),
         ram_budget_flags=ram_flags_vid,
         spark_reblock_reuse=srr_vid,
         tela_caps=tela_caps_vid,
@@ -1591,13 +1883,16 @@ def compile_video_plan(
 
     tela_exe = app_attr("TELA_EXE", TELA_EXE)
     dev_flags_fn = app_attr("_device_cli_flags", _device_cli_flags)
-    cmd = [
+    cmd_prefix_vid = [
         str(tela_exe),
         "render",
         *dev_flags_fn(doc, cfg),
         *vid_models_args,
         "--checkpoint",
         cli_ckpt,
+    ]
+    cmd = [
+        *cmd_prefix_vid,
         *flags,
         *(["--size", target_size] if emit_size_flag else []),
         *(["--frames", str(eff_frames)] if emit_frames_flag else []),
@@ -1610,14 +1905,27 @@ def compile_video_plan(
         "--seed",
         str(req.seed),
     ]
+    vid_tail_start = len(cmd_prefix_vid) + len(flags)
 
     if eff_cfg > 1.0 and neg_prompt_arg:
         cmd += ["--prompt-neg", neg_prompt_arg]
 
     _lu_raw_vid = (getattr(req, "latent_upscaler", "off") or "off").strip().lower()
     _lu_mode_vid = (getattr(req, "latent_upscaler_mode", "split") or "split").strip().lower()
-    _lu_is_split_vid = bool(_lu_raw_vid and _lu_raw_vid not in ("off", "none") and _lu_mode_vid == "split")
-    if use_window and not is_dub:
+    _lu_refvsr_vid = bool(
+        "taomate" in _lu_raw_vid
+        or "refvsr" in _lu_raw_vid
+        or Path(_lu_raw_vid).name == "upsampler.safetensors"
+    )
+    _lu_is_split_vid = bool(
+        _lu_raw_vid
+        and _lu_raw_vid not in ("off", "none")
+        and _lu_mode_vid == "split"
+        and not _lu_refvsr_vid
+    )
+    if dp_active_vid:
+        cmd += ["--window-frames", "0"]
+    elif use_window and not is_dub:
         w_rope = req.window_rope if req.window_rope in ("local", "global") else "local"
         cmd += ["--window-frames", str(wf), "--window-overlap", str(wo), "--window-rope", w_rope, "--window-blend", valid_w_blend]
     elif not is_dub and wsafe.get("single_pass_lock_wf", 0) > 0 and not _lu_is_split_vid:
@@ -1635,6 +1943,16 @@ def compile_video_plan(
             extend_no_audio=bool(getattr(req, "extend_no_audio", False)),
             extend_soft=bool(getattr(req, "extend_soft", False)),
         )
+        if dp_active_vid and extend_spec and ":soft" not in extend_spec.lower():
+            extend_spec = f"{extend_spec}:soft"
+            _add_conflict(
+                conflicts,
+                cid="dual_pass_extend_soft_auto",
+                layer="L3",
+                severity="info",
+                hard=False,
+                message="双采接力配合视频续拍 (`--extend`) 时需软引导，已自动追加 `:soft`。",
+            )
 
     val_refs_fn = app_attr("_validate_and_format_ref_list", _validate_and_format_ref_list)
     if is_dub:
@@ -1645,35 +1963,69 @@ def compile_video_plan(
         if req.last_frame.strip():
             cmd += ["--last-frame", req.last_frame.strip()]
     elif submode == "inpaint":
-        cmd += ["--canvas", canvas_p or "<canvas_video>"]
-        mask_spec = _build_mask_cli_spec(mask_p, invert=req.mask_invert, grow=req.mask_grow, feather=req.mask_feather)
-        if mask_spec:
-            cmd += ["--mask", mask_spec]
-        cmd += ["--denoise", f"{denoise_val:g}"]
-        dd = (req.diff_diffusion or "auto").strip().lower()
-        if dd in ("auto", "on", "off") and (dd != "auto" or mask_spec):
-            cmd += ["--diff-diffusion", dd]
-        if req.facefix:
-            cmd += ["--facefix"]
-        if img_refs:
-            mp_cap = "0.92mp" if len(img_refs) <= 2 else "0.5mp"
+        if is_reframe:
+            rf_canvas_arg = canvas_p if (not is_preview or canvas_p.lower().endswith("rough_cut.mp4")) else "<rough_cut.mp4>"
+            rf_mask_arg = mask_p if mask_p else "<aligned_mask.mov>"
+            if is_preview and req.audio_mode in ("auto", "forced") and not audio_resolved.strip() and rf_canvas_arg == "<rough_cut.mp4>":
+                idx_aud = cmd.index("--audio")
+                cmd[idx_aud + 1] = "<rough_cut.mp4>"
+            cmd += ["--canvas", rf_canvas_arg]
+            rf_inv = False if not req.expert_override else req.mask_invert
+            rf_grow = 0 if not req.expert_override else req.mask_grow
+            rf_fth = 0 if not req.expert_override else req.mask_feather
+            mask_spec = _build_mask_cli_spec(rf_mask_arg, invert=rf_inv, grow=rf_grow, feather=rf_fth)
+            if mask_spec:
+                cmd += ["--mask", mask_spec]
+            cmd += ["--denoise", f"{denoise_val:g}"]
+            dd = "off" if not req.expert_override else ((req.diff_diffusion or "off").strip().lower())
+            if dd in ("auto", "on", "off"):
+                cmd += ["--diff-diffusion", dd]
+            rf_preview_imgs = list(img_refs)
+            rf_preview_vids = list(vid_refs)
+            if is_preview and not rf_preview_imgs and not rf_preview_vids:
+                ff_p = (getattr(req, "reframe_first_frame_path", "") or "").strip()
+                rep_p = (getattr(req, "reframe_replace_image", "") or "").strip()
+                if ff_p:
+                    rf_preview_imgs = [f"{ff_p}:match"]
+                elif bool(getattr(req, "reframe_auto_first_frame", True)):
+                    rf_preview_imgs = ["<picture_1.png>:match"]
+                if reframe_mode == "erase" and rep_p:
+                    rf_preview_imgs.append(rep_p)
+                rf_preview_vids = ["<video1_guide.mp4>"]
+            for rspec in rf_preview_imgs:
+                cmd += ["--ref", rspec]
+            for rspec in rf_preview_vids + aud_refs:
+                cmd += ["--ref", rspec]
+        else:
+            cmd += ["--canvas", canvas_p or "<canvas_video>"]
+            mask_spec = _build_mask_cli_spec(mask_p, invert=req.mask_invert, grow=req.mask_grow, feather=req.mask_feather)
+            if mask_spec:
+                cmd += ["--mask", mask_spec]
+            cmd += ["--denoise", f"{denoise_val:g}"]
+            dd = (req.diff_diffusion or "auto").strip().lower()
+            if dd in ("auto", "on", "off") and (dd != "auto" or mask_spec):
+                cmd += ["--diff-diffusion", dd]
+            if req.facefix:
+                cmd += ["--facefix"]
+            if img_refs:
+                mp_cap = "0.92mp" if len(img_refs) <= 2 else "0.5mp"
+                for rspec in val_refs_fn(
+                    img_refs,
+                    conflicts=conflicts,
+                    tela_caps=tela_caps_vid,
+                    tela_ver=tela_ver,
+                    allow_window=True,
+                    default_size_fn=lambda _: mp_cap,
+                ):
+                    cmd += ["--ref", rspec]
             for rspec in val_refs_fn(
-                img_refs,
+                vid_refs + aud_refs,
                 conflicts=conflicts,
                 tela_caps=tela_caps_vid,
                 tela_ver=tela_ver,
                 allow_window=True,
-                default_size_fn=lambda _: mp_cap,
             ):
                 cmd += ["--ref", rspec]
-        for rspec in val_refs_fn(
-            vid_refs + aud_refs,
-            conflicts=conflicts,
-            tela_caps=tela_caps_vid,
-            tela_ver=tela_ver,
-            allow_window=True,
-        ):
-            cmd += ["--ref", rspec]
     elif submode == "multiref":
         ordered = img_refs + vid_refs + aud_refs
         mp_cap = "0.92mp" if len(img_refs) <= 2 else "0.5mp"
@@ -1686,6 +2038,10 @@ def compile_video_plan(
             default_size_fn=lambda _: mp_cap,
         ):
             cmd += ["--ref", rspec]
+        if req.first_frame.strip():
+            cmd += ["--first-frame", req.first_frame.strip()]
+        if req.last_frame.strip():
+            cmd += ["--last-frame", req.last_frame.strip()]
     elif submode == "shots":
         ordered_shots_refs = img_refs + vid_refs + aud_refs
         if ordered_shots_refs:
@@ -1716,7 +2072,7 @@ def compile_video_plan(
             ):
                 cmd += ["--ref", rspec]
 
-    extra_tokens = _filter_wawo_extra_tokens(parse_extra_cli_args(req.extra_args), tela_caps_vid)
+    extra_tokens = parse_extra_cli_args(req.extra_args)
     conflicts.extend(_audit_extra_cli_args(extra_tokens, gpu_cc, tela_version=tela_ver))
     if extend_spec:
         cmd += ["--extend", extend_spec]
@@ -1751,7 +2107,7 @@ def compile_video_plan(
             infer_lora_family(effective_lora),
         )
         lu_spec, lu_meta = app_attr("_build_latent_upscaler_cli_spec", _build_latent_upscaler_cli_spec)(
-            latent_upscaler=getattr(req, "latent_upscaler", "off"),
+            latent_upscaler="off" if dp_active_vid else getattr(req, "latent_upscaler", "off"),
             mode=str(getattr(req, "latent_upscaler_mode", "split") or "split"),
             s1=int(getattr(req, "latent_upscaler_s1", 0) or 0),
             s2=int(getattr(req, "latent_upscaler_s2", 0) or 0),
@@ -1773,9 +2129,20 @@ def compile_video_plan(
             audio_arg=audio_arg,
             use_window=bool(use_window or any(tok == "--window-frames" for tok in extra_tokens)),
             tela_caps=tela_caps_vid,
+            steps=int(getattr(req, "latent_upscaler_steps", 0) or 0),
+            mounted_loras=[effective_lora] + [x["file"] for x in vid_extra_loras],
         )
-        chained_two_pass = bool(lu_spec and upscaler_spec)
-        if upscaler_spec and not chained_two_pass:
+        if dp_active_vid and (getattr(req, "latent_upscaler", "off") or "off").strip().lower() not in ("", "off", "none"):
+            _add_conflict(
+                conflicts,
+                cid="dual_pass_disables_latent_upscaler",
+                layer="L3",
+                severity="warn",
+                hard=False,
+                message="已开启同分辨率双采接力，底层互斥已自动跳过潜空间 2× 放大 (`--latent-upscaler`)；像素超分仍会在二采完成后生效。",
+            )
+        chained_two_pass = bool(lu_spec and upscaler_spec) and not dp_active_vid
+        if upscaler_spec and not chained_two_pass and not dp_active_vid:
             cmd += ["--upscaler", upscaler_spec]
         if lu_spec:
             cmd += ["--latent-upscaler", lu_spec]
@@ -1824,37 +2191,154 @@ def compile_video_plan(
         eff_cfg=eff_cfg,
         use_window=use_window,
         controlnet_active=bool(cn_spec),
+        task_kind="video",
     )
     cmd += v0521_flags_vid
+    raw_spectral_vid = getattr(req, "spectral", "off")
+    if dp_active_vid and str(raw_spectral_vid or "off").strip().lower() not in ("", "off", "none"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_disables_spectral",
+            layer="L3",
+            severity="warn",
+            hard=False,
+            message="已开启同分辨率双采接力，引擎不支持与 `--spectral` 联用，本次已自动关闭频谱加速。",
+        )
+        raw_spectral_vid = "off"
+    spectral_flags_vid, eff_spectral_vid = app_attr("_validate_and_resolve_spectral", _validate_and_resolve_spectral)(
+        raw_spectral_vid,
+        task_kind="video",
+        sampler_eff=eff_sampler,
+        expert_override=bool(req.expert_override),
+        tela_version=tela_ver,
+        tela_caps=tela_caps_vid,
+        conflicts=conflicts,
+        use_window=bool(use_window or any(tok == "--window-frames" for tok in extra_tokens)),
+        is_remake=False,
+        is_dub=is_dub,
+        is_extend=bool(extend_spec or is_extend),
+        has_guidance=bool(v0521_eff_vid["guidance"]),
+        has_slg=bool(v0521_eff_vid["slg"]),
+        has_inpaint=bool(
+            submode == "inpaint"
+            or canvas_p
+            or mask_p
+            or getattr(req, "facefix", False)
+            or (submode == "inpaint" and denoise_val < 1.0 - 1e-4)
+        ),
+        has_controlnet=bool(cn_spec),
+        has_latent_upscaler=bool(lu_spec),
+        has_pins_or_kf=False,
+    )
+    cmd += spectral_flags_vid
+    vc_flags_vid = app_attr("_build_video_codec_flags", _build_video_codec_flags)(cfg, tela_caps_vid)
+    cmd += vc_flags_vid
     cmd += extra_tokens
-    cmd = _normalize_wawo_render_cmd(cmd, tela_caps_vid, tela_exe)
     vid_preview_val = resolve_preview_cli_value(cfg, scan_vid, tela_caps_vid)
     if "--preview" not in cmd:
         cmd += ["--preview", vid_preview_val]
     if submode != "shots" or is_dub:
         cmd += ["--prompt", prompt_arg]
 
-    stage_sizes, chained_two_pass, post_upscale_cmd, stage2_tmp_path, cmd_display_vid = _finalize_chained_upscale_commands(
-        cmd,
-        target_size=target_size,
-        out_path_str=out_path_str,
-        is_preview=is_preview,
-        lu_spec=lu_spec,
-        lu_meta=lu_meta,
-        upscaler_spec=upscaler_spec,
-        upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
-        upscaler_fam=upscaler_fam,
-        models_args=vid_models_args,
-        doc=doc,
-        cfg=cfg,
-        vplan=vplan,
-        ram_flags=ram_flags_vid,
-        gpu_limit=gpu_limit,
-        crf=int(req.crf if req.crf is not None else 16),
-        pix_fmt=str(req.pix_fmt or "yuv420p"),
-        conflicts=conflicts,
-        preview_val=vid_preview_val,
-    )
+    dual_pass_cmd_vid: list[str] = []
+    dual_pass_latent_vid = ""
+    if dp_active_vid:
+        p2_cli_lora = res_spec_fn(dp_info_vid["p2_lora"], scan_vid.get("available_loras", [])) if dp_info_vid["p2_lora"] not in ("", "none") else ""
+        p2_spark_mode = dp_info_vid["p2_spark_mode"]
+        flags_p2_vid = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
+            effective_ckpt,
+            dp_info_vid["p2_lora"],
+            vram_gb,
+            policy,
+            gpu_cc=gpu_cc,
+            text_int4=text_int4,
+            text_quant=text_quant,
+            gpu_limit=gpu_limit,
+            dit_quant=req.dit_quant,
+            attn_quant=req.attn_quant,
+            vae_enc_quant=req.vae_enc_quant,
+            vae_dec_quant=req.vae_dec_quant,
+            cuda_graph=req.cuda_graph,
+            ref_vlm_drop=req.ref_vlm_drop,
+            ref_cache=req.ref_cache,
+            lora_strength=dp_info_vid["p2_lora_strength"],
+            lora_mode=req.lora_mode,
+            lora2_file="",
+            lora2_strength=1.0,
+            extra_loras=dp_info_vid["p2_extra_loras"],
+            dwd_adapter="",
+            steps=req_steps_in,
+            sampler=dp_info_vid["p2_sampler"],
+            cfg=eff_cfg,
+            shift=req_shift_in,
+            knots=valid_knots,
+            spark_mode=p2_spark_mode,
+            spark_tau=None if p2_spark_mode == "off" else req.spark_tau,
+            spark_warmup=None if p2_spark_mode == "off" else req.spark_warmup,
+            spark_min_rows=None if p2_spark_mode == "off" else req.spark_min_rows,
+            spark_topk=None if p2_spark_mode == "off" else req.spark_topk,
+            step_cache="off",
+            step_cache_thresh=None,
+            text_encoder=req.text_encoder,
+            is_video=True,
+            explicit_vram_budget="" if is_unlimited_vid else vplan["vram_budget"],
+            cli_lora_file=p2_cli_lora,
+            cli_lora2_file="",
+            cli_dwd_adapter="",
+            cli_text_encoder=cli_te,
+            cli_video_vae=cli_vvae,
+            cli_video_vae_decode=cli_vvae_dec,
+            cli_audio_vae=cli_avae,
+            skip_auto_vram_cap=True if is_unlimited_vid else not bool(vplan["vram_budget"]),
+            ram_budget_flags=ram_flags_vid,
+            spark_reblock_reuse=srr_vid,
+            tela_caps=tela_caps_vid,
+        )
+        common_tail_vid = cmd[vid_tail_start:]
+        cmd, dual_pass_cmd_vid, dual_pass_latent_vid, cmd_display_vid = _finalize_dual_pass_commands(
+            cmd_prefix_vid,
+            flags,
+            flags_p2_vid,
+            common_tail_vid,
+            dp_info=dp_info_vid,
+            out_path_str=out_path_str,
+            is_preview=is_preview,
+            upscaler_spec=upscaler_spec,
+        )
+        stage_sizes = _compute_pipeline_stage_sizes(
+            target_size,
+            latent_upscaler_spec="",
+            latent_scale=1.0,
+            upscaler_spec=upscaler_spec,
+            upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
+            upscaler_family=upscaler_fam,
+        )
+        chained_two_pass = False
+        post_upscale_cmd = []
+        stage2_tmp_path = ""
+    else:
+        stage_sizes, chained_two_pass, post_upscale_cmd, stage2_tmp_path, cmd_display_vid = _finalize_chained_upscale_commands(
+            cmd,
+            target_size=target_size,
+            out_path_str=out_path_str,
+            is_preview=is_preview,
+            lu_spec=lu_spec,
+            lu_meta=lu_meta,
+            upscaler_spec=upscaler_spec,
+            upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
+            upscaler_fam=upscaler_fam,
+            models_args=vid_models_args,
+            doc=doc,
+            cfg=cfg,
+            vplan=vplan,
+            ram_flags=ram_flags_vid,
+            gpu_limit=gpu_limit,
+            crf=int(req.crf if req.crf is not None else 16),
+            pix_fmt=str(req.pix_fmt or "yuv420p"),
+            conflicts=conflicts,
+            preview_val=vid_preview_val,
+            video_codec_flags=vc_flags_vid,
+        )
 
     _enrich_vram_plan_policy(vplan, cmd)
     model_conflicts: list[dict[str, Any]] = []
@@ -1874,13 +2358,28 @@ def compile_video_plan(
             "extra_loras": [{"file": x["file"], "strength": x["strength"], "mode": x["mode"]} for x in vid_extra_loras],
             "dwd_adapter": resolved_dwd,
             "video_submode": submode,
+            "reframe_mode": reframe_mode if is_reframe else "",
             "shots_count": len(norm_shots),
             "shots_follow_first": follow_first,
             "refmods": [rm["spec"] for rm in refmod_entries],
             "size": target_size,
             "stage2_size": stage_sizes["stage2_size"],
             "final_size": stage_sizes["final_size"],
-            "step_desc": _step_desc_from_cmd(cmd),
+            "step_desc": (
+                f"双采 {dp_info_vid['split_step']}+{dp_info_vid['total_steps'] - dp_info_vid['split_step']} 步"
+                if dp_active_vid
+                else _step_desc_from_cmd(cmd)
+            ),
+            "dual_pass_enabled": dp_active_vid,
+            "dual_pass_split_step": dp_info_vid["split_step"] if dp_active_vid else 0,
+            "dual_pass_sigma": dp_info_vid["split_sigma"] if dp_active_vid else None,
+            "dual_pass_sampler": dp_info_vid["p2_sampler"] if dp_active_vid else "",
+            "dual_pass_spark_mode": dp_info_vid["p2_spark_mode"] if dp_active_vid else "",
+            "dual_pass_lora": dp_info_vid["p2_lora"] if dp_active_vid else "none",
+            "dual_pass_extra_loras": [
+                {"file": x["file"], "strength": x["strength"], "mode": x["mode"]}
+                for x in (dp_info_vid["p2_extra_loras"] if dp_active_vid else [])
+            ],
             "chained_post_upscaler": chained_two_pass,
             "frames": eff_frames,
             "cfg": eff_cfg,
@@ -1907,6 +2406,7 @@ def compile_video_plan(
             "slg": v0521_eff_vid["slg"],
             "refiner_residency": v0521_eff_vid["refiner_residency"],
             "metadata_mode": v0521_eff_vid["metadata_mode"],
+            "spectral": eff_spectral_vid,
             "gpu_limit": gpu_limit,
             "gpu_device": int(doc.get("gpu_device") or 0),
             "gpu_count": int(doc.get("gpu_count") or 1),
@@ -1916,6 +2416,8 @@ def compile_video_plan(
         extra_fields={
             "post_upscale_cmd": post_upscale_cmd,
             "stage2_tmp_path": stage2_tmp_path,
+            "dual_pass_cmd": dual_pass_cmd_vid,
+            "dual_pass_latent_path": dual_pass_latent_vid,
             "latent_upscaler_meta": lu_meta,
             "model_conflicts": model_conflicts,
         },
@@ -2035,6 +2537,7 @@ def compile_swap_plan(
         expert_override=bool(req.expert_override),
         tela_caps=ctx.raw_doc_caps,
         scan=scan_rm,
+        dual_pass_enabled=bool(getattr(req, "dual_pass_enabled", False)) and not is_remake,
     )
 
     if (req.aspect or "").strip().lower() == "custom" and (tw * th) / 1_000_000.0 > 2.2:
@@ -2227,8 +2730,27 @@ def compile_swap_plan(
         tela_version=tela_ver,
         refiner_host=refiner_host_swap,
     )
+    app_attr("_audit_host_ram_budget_guard", _audit_host_ram_budget_guard)(conflicts, cfg, doc)
 
-    use_window = bool(vplan["use_window"])
+    dp_info_sw = _resolve_and_validate_dual_pass(
+        req,
+        task_kind="swap",
+        submode=swap_engine,
+        effective_ckpt=final_ckpt,
+        valid_knots=valid_knots,
+        req_steps_in=0 if is_remake else int(req.steps or 0),
+        has_dwd=False,
+        is_remake=is_remake,
+        is_dub=False,
+        tela_caps=tela_caps_swap,
+        scan=scan_rm,
+        conflicts=conflicts,
+    )
+    dp_active_sw = bool(dp_info_sw.get("active"))
+
+    use_window = bool(vplan["use_window"]) and not dp_active_sw
+    if dp_active_sw:
+        vplan["use_window"] = False
     wf = int(vplan["window_frames"])
     wo = int(vplan["window_overlap"])
     valid_w_blend, w_blend_err = _parse_window_blend(req.window_blend)
@@ -2470,6 +2992,10 @@ def compile_swap_plan(
             fix_patch={"spark_reblock_reuse": "on"},
         )
 
+    is_unlimited_sw = (
+        str(cfg.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+        or str(vplan.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+    )
     flags = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
         final_ckpt,
         final_lora,
@@ -2507,14 +3033,14 @@ def compile_swap_plan(
         step_cache_thresh=req.step_cache_thresh,
         text_encoder=req.text_encoder,
         is_video=True,
-        explicit_vram_budget=vplan["vram_budget"],
+        explicit_vram_budget="" if is_unlimited_sw else vplan["vram_budget"],
         cli_lora_file=cli_swap_lora,
         cli_lora2_file=cli_swap_lora2,
         cli_text_encoder=cli_swap_te,
         cli_video_vae=cli_swap_vvae,
         cli_video_vae_decode=cli_swap_vvae_dec,
         cli_audio_vae=cli_swap_avae,
-        skip_auto_vram_cap=not bool(vplan["vram_budget"]),
+        skip_auto_vram_cap=True if is_unlimited_sw else not bool(vplan["vram_budget"]),
         ram_budget_flags=ram_flags_swap,
         spark_reblock_reuse=srr_swap,
         tela_caps=tela_caps_swap,
@@ -2523,15 +3049,19 @@ def compile_swap_plan(
     swap_models_args = ctx.models_args
     tela_exe = app_attr("TELA_EXE", TELA_EXE)
     dev_flags_fn = app_attr("_device_cli_flags", _device_cli_flags)
-    cmd = [
+    cmd_prefix_sw = [
         str(tela_exe),
         "render",
         *dev_flags_fn(doc, cfg),
         *swap_models_args,
         "--checkpoint",
         cli_swap_ckpt,
+    ]
+    cmd = [
+        *cmd_prefix_sw,
         *flags,
     ]
+    sw_tail_start = len(cmd_prefix_sw) + len(flags)
     if eff_ref_tokens == "codec":
         codec_lora = res_spec_fn("codecopsd_minimax_h3_ref2va.safetensors", scan_rm.get("available_loras", []))
         cmd += ["--lora", f"{codec_lora.replace(chr(92), '/')}:1.0:ref", "--ref-tokens", "codec"]
@@ -2603,8 +3133,20 @@ def compile_swap_plan(
 
     _lu_raw_sw = (getattr(req, "latent_upscaler", "off") or "off").strip().lower()
     _lu_mode_sw = (getattr(req, "latent_upscaler_mode", "split") or "split").strip().lower()
-    _lu_is_split_sw = bool(_lu_raw_sw and _lu_raw_sw not in ("off", "none") and _lu_mode_sw == "split")
-    if use_window:
+    _lu_refvsr_sw = bool(
+        "taomate" in _lu_raw_sw
+        or "refvsr" in _lu_raw_sw
+        or Path(_lu_raw_sw).name == "upsampler.safetensors"
+    )
+    _lu_is_split_sw = bool(
+        _lu_raw_sw
+        and _lu_raw_sw not in ("off", "none")
+        and _lu_mode_sw == "split"
+        and not _lu_refvsr_sw
+    )
+    if dp_active_sw:
+        cmd += ["--window-frames", "0"]
+    elif use_window:
         w_rope = req.window_rope if req.window_rope in ("local", "global") else "local"
         cmd += ["--window-frames", str(wf), "--window-overlap", str(wo), "--window-rope", w_rope, "--window-blend", valid_w_blend]
     elif (
@@ -2616,12 +3158,15 @@ def compile_swap_plan(
         and not vplan.get("commit_tight")
         and not any(tok == "--window-frames" for tok in parse_extra_cli_args(req.extra_args))
         and app_attr("resolve_effective_vram_budget_gb", resolve_effective_vram_budget_gb)(
-            vram_gb, policy, vplan.get("vram_budget", "")
+            vram_gb,
+            policy,
+            "" if is_unlimited_sw else vplan.get("vram_budget", ""),
+            skip_auto_cap=is_unlimited_sw,
         ) > 0
     ):
         cmd += ["--window-frames", str(ceil_h3_window_frames(frames))]
 
-    extra_tokens = _filter_wawo_extra_tokens(parse_extra_cli_args(req.extra_args), tela_caps_swap)
+    extra_tokens = parse_extra_cli_args(req.extra_args)
     conflicts.extend(_audit_extra_cli_args(extra_tokens, gpu_cc, tela_version=tela_ver))
     upscaler_spec, upscaler_fam = _resolve_req_upscaler(
         req,
@@ -2638,7 +3183,7 @@ def compile_swap_plan(
         is_remake=is_remake,
     )
     lu_spec_sw, lu_meta_sw = app_attr("_build_latent_upscaler_cli_spec", _build_latent_upscaler_cli_spec)(
-        latent_upscaler=getattr(req, "latent_upscaler", "off"),
+        latent_upscaler="off" if dp_active_sw else getattr(req, "latent_upscaler", "off"),
         mode=str(getattr(req, "latent_upscaler_mode", "split") or "split"),
         s1=int(getattr(req, "latent_upscaler_s1", 0) or 0),
         s2=int(getattr(req, "latent_upscaler_s2", 0) or 0),
@@ -2660,9 +3205,20 @@ def compile_swap_plan(
         audio_arg=eff_audio,
         use_window=bool(use_window or any(tok == "--window-frames" for tok in extra_tokens)),
         tela_caps=tela_caps_swap,
+        steps=int(getattr(req, "latent_upscaler_steps", 0) or 0),
+        mounted_loras=[final_lora] + [x["file"] for x in swap_extra_loras],
     )
-    chained_two_pass_sw = bool(lu_spec_sw and upscaler_spec)
-    if upscaler_spec and not chained_two_pass_sw:
+    if dp_active_sw and (getattr(req, "latent_upscaler", "off") or "off").strip().lower() not in ("", "off", "none"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_disables_latent_upscaler",
+            layer="L3",
+            severity="warn",
+            hard=False,
+            message="已开启同分辨率双采接力，底层互斥已自动跳过潜空间 2× 放大 (`--latent-upscaler`)；像素超分仍会在二采完成后生效。",
+        )
+    chained_two_pass_sw = bool(lu_spec_sw and upscaler_spec) and not dp_active_sw
+    if upscaler_spec and not chained_two_pass_sw and not dp_active_sw:
         cmd += ["--upscaler", upscaler_spec]
     if lu_spec_sw:
         cmd += ["--latent-upscaler", lu_spec_sw]
@@ -2711,36 +3267,147 @@ def compile_swap_plan(
         eff_cfg=eff_cfg,
         use_window=use_window,
         controlnet_active=bool(cn_spec_sw),
+        task_kind="swap",
     )
     cmd += v0521_flags_sw
+    raw_spectral_sw = getattr(req, "spectral", "off")
+    if dp_active_sw and str(raw_spectral_sw or "off").strip().lower() not in ("", "off", "none"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_disables_spectral",
+            layer="L3",
+            severity="warn",
+            hard=False,
+            message="已开启同分辨率双采接力，引擎不支持与 `--spectral` 联用，本次已自动关闭频谱加速。",
+        )
+        raw_spectral_sw = "off"
+    spectral_flags_sw, eff_spectral_sw = app_attr("_validate_and_resolve_spectral", _validate_and_resolve_spectral)(
+        raw_spectral_sw,
+        task_kind="swap",
+        sampler_eff=eff_swap_sampler,
+        expert_override=bool(req.expert_override),
+        tela_version=tela_ver,
+        tela_caps=tela_caps_swap,
+        conflicts=conflicts,
+        use_window=bool(use_window or any(tok == "--window-frames" for tok in extra_tokens)),
+        is_remake=is_remake,
+        is_dub=False,
+        is_extend=False,
+        has_guidance=bool(v0521_eff_sw["guidance"]),
+        has_slg=bool(v0521_eff_sw["slg"]),
+        has_inpaint=False,
+        has_controlnet=bool(cn_spec_sw),
+        has_latent_upscaler=bool(lu_spec_sw),
+        has_pins_or_kf=bool((getattr(req, "pins", "") or "").strip() or pins_csv or (is_remake and eff_keyframe_until > 0.0)),
+    )
+    cmd += spectral_flags_sw
+    vc_flags_sw = app_attr("_build_video_codec_flags", _build_video_codec_flags)(cfg, tela_caps_swap)
+    cmd += vc_flags_sw
     cmd += extra_tokens
-    cmd = _normalize_wawo_render_cmd(cmd, tela_caps_swap, tela_exe)
     swap_preview_val = resolve_preview_cli_value(cfg, scan_rm, tela_caps_swap)
     if "--preview" not in cmd:
         cmd += ["--preview", swap_preview_val]
     cmd += ["--prompt", prompt_arg]
 
-    stage_sizes_sw, chained_two_pass_sw, post_upscale_cmd_sw, stage2_tmp_path_sw, cmd_display_sw = _finalize_chained_upscale_commands(
-        cmd,
-        target_size=target_size,
-        out_path_str=out_path_str,
-        is_preview=is_preview,
-        lu_spec=lu_spec_sw,
-        lu_meta=lu_meta_sw,
-        upscaler_spec=upscaler_spec,
-        upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
-        upscaler_fam=upscaler_fam,
-        models_args=swap_models_args,
-        doc=doc,
-        cfg=cfg,
-        vplan=vplan,
-        ram_flags=ram_flags_swap,
-        gpu_limit=gpu_limit,
-        crf=int(req.crf if req.crf is not None else 16),
-        pix_fmt=str(req.pix_fmt or "yuv420p"),
-        conflicts=conflicts,
-        preview_val=swap_preview_val,
-    )
+    dual_pass_cmd_sw: list[str] = []
+    dual_pass_latent_sw = ""
+    if dp_active_sw:
+        p2_cli_lora_sw = res_spec_fn(dp_info_sw["p2_lora"], scan_rm.get("available_loras", [])) if dp_info_sw["p2_lora"] not in ("", "none") else ""
+        p2_spark_sw = dp_info_sw["p2_spark_mode"]
+        flags_p2_sw = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
+            final_ckpt,
+            dp_info_sw["p2_lora"],
+            vram_gb,
+            policy,
+            gpu_cc=gpu_cc,
+            text_int4=text_int4,
+            text_quant=text_quant,
+            gpu_limit=gpu_limit,
+            dit_quant=req.dit_quant,
+            attn_quant=req.attn_quant,
+            vae_enc_quant=req.vae_enc_quant,
+            vae_dec_quant=req.vae_dec_quant,
+            cuda_graph=req.cuda_graph,
+            ref_vlm_drop=req.ref_vlm_drop,
+            ref_cache=req.ref_cache,
+            remake_mode="",
+            pins_csv="",
+            keyframe_until=0.0,
+            lora_strength=dp_info_sw["p2_lora_strength"],
+            lora_mode=req.lora_mode,
+            lora2_file="",
+            lora2_strength=1.0,
+            extra_loras=dp_info_sw["p2_extra_loras"],
+            steps=req.steps,
+            sampler=dp_info_sw["p2_sampler"],
+            cfg=eff_cfg,
+            shift=req.shift,
+            knots=valid_knots,
+            spark_mode=p2_spark_sw,
+            spark_tau=None if p2_spark_sw == "off" else req.spark_tau,
+            spark_warmup=None if p2_spark_sw == "off" else req.spark_warmup,
+            spark_min_rows=None if p2_spark_sw == "off" else req.spark_min_rows,
+            step_cache="off",
+            step_cache_thresh=None,
+            text_encoder=req.text_encoder,
+            is_video=True,
+            explicit_vram_budget="" if is_unlimited_sw else vplan["vram_budget"],
+            cli_lora_file=p2_cli_lora_sw,
+            cli_lora2_file="",
+            cli_text_encoder=cli_swap_te,
+            cli_video_vae=cli_swap_vvae,
+            cli_video_vae_decode=cli_swap_vvae_dec,
+            cli_audio_vae=cli_swap_avae,
+            skip_auto_vram_cap=True if is_unlimited_sw else not bool(vplan["vram_budget"]),
+            ram_budget_flags=ram_flags_swap,
+            spark_reblock_reuse=srr_swap,
+            tela_caps=tela_caps_swap,
+        )
+        common_tail_sw = cmd[sw_tail_start:]
+        cmd, dual_pass_cmd_sw, dual_pass_latent_sw, cmd_display_sw = _finalize_dual_pass_commands(
+            cmd_prefix_sw,
+            flags,
+            flags_p2_sw,
+            common_tail_sw,
+            dp_info=dp_info_sw,
+            out_path_str=out_path_str,
+            is_preview=is_preview,
+            upscaler_spec=upscaler_spec,
+        )
+        stage_sizes_sw = _compute_pipeline_stage_sizes(
+            target_size,
+            latent_upscaler_spec="",
+            latent_scale=1.0,
+            upscaler_spec=upscaler_spec,
+            upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
+            upscaler_family=upscaler_fam,
+        )
+        chained_two_pass_sw = False
+        post_upscale_cmd_sw = []
+        stage2_tmp_path_sw = ""
+    else:
+        stage_sizes_sw, chained_two_pass_sw, post_upscale_cmd_sw, stage2_tmp_path_sw, cmd_display_sw = _finalize_chained_upscale_commands(
+            cmd,
+            target_size=target_size,
+            out_path_str=out_path_str,
+            is_preview=is_preview,
+            lu_spec=lu_spec_sw,
+            lu_meta=lu_meta_sw,
+            upscaler_spec=upscaler_spec,
+            upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
+            upscaler_fam=upscaler_fam,
+            models_args=swap_models_args,
+            doc=doc,
+            cfg=cfg,
+            vplan=vplan,
+            ram_flags=ram_flags_swap,
+            gpu_limit=gpu_limit,
+            crf=int(req.crf if req.crf is not None else 16),
+            pix_fmt=str(req.pix_fmt or "yuv420p"),
+            conflicts=conflicts,
+            preview_val=swap_preview_val,
+            video_codec_flags=vc_flags_sw,
+        )
 
     _enrich_vram_plan_policy(vplan, cmd)
     model_conflicts: list[dict[str, Any]] = []
@@ -2761,7 +3428,21 @@ def compile_swap_plan(
             "size": target_size,
             "stage2_size": stage_sizes_sw["stage2_size"],
             "final_size": stage_sizes_sw["final_size"],
-            "step_desc": _step_desc_from_cmd(cmd),
+            "step_desc": (
+                f"双采 {dp_info_sw['split_step']}+{dp_info_sw['total_steps'] - dp_info_sw['split_step']} 步"
+                if dp_active_sw
+                else _step_desc_from_cmd(cmd)
+            ),
+            "dual_pass_enabled": dp_active_sw,
+            "dual_pass_split_step": dp_info_sw["split_step"] if dp_active_sw else 0,
+            "dual_pass_sigma": dp_info_sw["split_sigma"] if dp_active_sw else None,
+            "dual_pass_sampler": dp_info_sw["p2_sampler"] if dp_active_sw else "",
+            "dual_pass_spark_mode": dp_info_sw["p2_spark_mode"] if dp_active_sw else "",
+            "dual_pass_lora": dp_info_sw["p2_lora"] if dp_active_sw else "none",
+            "dual_pass_extra_loras": [
+                {"file": x["file"], "strength": x["strength"], "mode": x["mode"]}
+                for x in (dp_info_sw["p2_extra_loras"] if dp_active_sw else [])
+            ],
             "chained_post_upscaler": chained_two_pass_sw,
             "frames": frames,
             "cfg": eff_cfg,
@@ -2789,6 +3470,7 @@ def compile_swap_plan(
             "slg": v0521_eff_sw["slg"],
             "refiner_residency": v0521_eff_sw["refiner_residency"],
             "metadata_mode": v0521_eff_sw["metadata_mode"],
+            "spectral": eff_spectral_sw,
             "gpu_limit": gpu_limit,
             "gpu_device": int(doc.get("gpu_device") or 0),
             "gpu_count": int(doc.get("gpu_count") or 1),
@@ -2798,6 +3480,8 @@ def compile_swap_plan(
         extra_fields={
             "post_upscale_cmd": post_upscale_cmd_sw,
             "stage2_tmp_path": stage2_tmp_path_sw,
+            "dual_pass_cmd": dual_pass_cmd_sw,
+            "dual_pass_latent_path": dual_pass_latent_sw,
             "latent_upscaler_meta": lu_meta_sw,
             "model_conflicts": model_conflicts,
         },
@@ -2991,6 +3675,7 @@ def compile_image_plan(
         tela_version=tela_ver,
         refiner_host=refiner_host_img,
     )
+    app_attr("_audit_host_ram_budget_guard", _audit_host_ram_budget_guard)(conflicts, cfg, doc)
 
     cli_img_ckpt = res_spec_fn(final_ckpt, scan_img.get("available_dit", []))
     cli_img_lora = res_spec_fn(final_lora, scan_img.get("available_loras", []))
@@ -3012,7 +3697,11 @@ def compile_image_plan(
     cli_img_vvae = _resolve_effective_video_vae_cli(scan_img, models_dir)
     cli_img_avae = _resolve_nested_catalog_vae(scan_img, "audio_vae_fp32", models_dir)
 
-    extra_tokens = _filter_wawo_extra_tokens(parse_extra_cli_args(req.extra_args), tela_caps_img)
+    extra_tokens = parse_extra_cli_args(req.extra_args)
+    is_unlimited_img = (
+        str(cfg.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+        or str(vplan.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+    )
     flags = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
         final_ckpt,
         final_lora,
@@ -3038,13 +3727,13 @@ def compile_image_plan(
         spark_mode=("on" if (tw * th) >= 7_500_000 and "--spark" not in extra_tokens else "auto"),
         text_encoder=req.text_encoder,
         is_video=False,
-        explicit_vram_budget=vplan["vram_budget"],
+        explicit_vram_budget="" if is_unlimited_img else vplan["vram_budget"],
         cli_lora_file=cli_img_lora,
         cli_lora2_file=cli_img_lora2,
         cli_text_encoder=cli_img_te,
         cli_video_vae=cli_img_vvae,
         cli_audio_vae=cli_img_avae,
-        skip_auto_vram_cap=not bool(vplan["vram_budget"]),
+        skip_auto_vram_cap=True if is_unlimited_img else not bool(vplan["vram_budget"]),
         ram_budget_flags=ram_flags_img,
         tela_caps=tela_caps_img,
     )
@@ -3124,10 +3813,37 @@ def compile_image_plan(
         eff_cfg=float(req.cfg or 1.0),
         use_window=False,
         controlnet_active=False,
+        task_kind="image",
+    )
+    eff_img_sampler = _resolve_effective_sampler(req.sampler, final_lora, "", final_ckpt, bool(valid_knots))
+    spectral_flags_img, eff_spectral_img = app_attr("_validate_and_resolve_spectral", _validate_and_resolve_spectral)(
+        getattr(req, "spectral", "off"),
+        task_kind="image",
+        sampler_eff=eff_img_sampler,
+        expert_override=bool(req.expert_override),
+        tela_version=tela_ver,
+        tela_caps=tela_caps_img,
+        conflicts=conflicts,
+        use_window=False,
+        is_remake=False,
+        is_dub=False,
+        is_extend=False,
+        has_guidance=bool(v0521_eff_img["guidance"]),
+        has_slg=bool(v0521_eff_img["slg"]),
+        has_inpaint=bool(
+            is_inpaint
+            or canvas_p
+            or mask_p
+            or getattr(req, "facefix", False)
+            or (is_inpaint and denoise_val < 1.0 - 1e-4)
+        ),
+        has_controlnet=False,
+        has_latent_upscaler=False,
+        has_pins_or_kf=False,
     )
     cmd += v0521_flags_img
+    cmd += spectral_flags_img
     cmd += extra_tokens
-    cmd = _normalize_wawo_render_cmd(cmd, tela_caps_img, tela_exe)
     if "--preview" not in cmd:
         cmd += ["--preview", resolve_preview_cli_value(cfg, scan_img, tela_caps_img, is_image=True)]
     cmd += ["--prompt", prompt_arg, "-o", out_path_str]
@@ -3162,6 +3878,7 @@ def compile_image_plan(
             "slg": v0521_eff_img["slg"],
             "refiner_residency": v0521_eff_img["refiner_residency"],
             "metadata_mode": v0521_eff_img["metadata_mode"],
+            "spectral": eff_spectral_img,
             "refmods": [rm["spec"] for rm in refmod_entries],
             "size": size,
             "source_size": f"{source_dims[0]}x{source_dims[1]}" if source_dims else "",
@@ -3295,8 +4012,15 @@ def compile_upscale_plan(
         tela_version=tela_ver,
     )
 
+    if str(cfg.get("vram_budget_mode") or "").strip().lower() == "unlimited" or str(resolved_bmode) == "unlimited":
+        vram_budget = ""
+        vram_budget_gb = 0.0
+    app_attr("_audit_host_ram_budget_guard", _audit_host_ram_budget_guard)(conflicts, cfg, doc)
     in_arg = in_raw or "<input_media>"
     is_vid_in = bool(in_raw and _is_video_path(in_raw))
+    is_vid_upscale_target = is_vid_in or (
+        not in_raw and not str(out_path_str or "").lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".gif"))
+    )
     up_models_args = ctx.models_args
     tela_exe = app_attr("TELA_EXE", TELA_EXE)
     dev_flags_fn = app_attr("_device_cli_flags", _device_cli_flags)
@@ -3322,6 +4046,8 @@ def compile_upscale_plan(
             cmd += ["--crf", str(crf_val)]
         if pix_fmt_val in ("yuv420p", "yuv444p") and pix_fmt_val != "yuv420p":
             cmd += ["--pix-fmt", pix_fmt_val]
+    if is_vid_upscale_target:
+        cmd += app_attr("_build_video_codec_flags", _build_video_codec_flags)(cfg, caps_up)
 
     extra_tokens = parse_extra_cli_args(req.extra_args)
     conflicts.extend(_audit_extra_cli_args(extra_tokens, gpu_cc, tela_version=tela_ver))
@@ -3330,7 +4056,7 @@ def compile_upscale_plan(
         cmd += ["--preview", resolve_preview_cli_value(cfg, scan_up, caps_up, is_image=bool(in_raw and not is_vid_in))]
     cmd += ["-o", out_path_str]
 
-    mode_cn = {"low": "最低保守", "recommended": "推荐安全", "high": "最高激进", "custom": "手动自定义"}.get(resolved_bmode, "推荐安全")
+    mode_cn = {"low": "最低保守", "recommended": "推荐安全", "high": "最高激进", "custom": "手动自定义", "unlimited": "不限制显存"}.get(resolved_bmode, "推荐安全")
     summary = (
         f"独立原生超分 ({upscaler_fam or 'upscaler'} · {eff_scale:g}×)"
         + (f" · 显存安全线 {vram_budget} ({mode_cn})" if vram_budget else " · 显存全常驻模式")
@@ -3376,6 +4102,7 @@ __all__ = [
     "SOURCE_SIZE_ASPECTS",
     "SOURCE_SIZE_MPS",
     "TASK_COMPILER_REGISTRY",
+    "_build_video_codec_flags",
     "_grid_size_for_source",
     "_source_reference_dimensions",
     "_step_desc_from_cmd",

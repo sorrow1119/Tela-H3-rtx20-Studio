@@ -54,19 +54,22 @@ export const state = {
     rolePath: '', roleUrl: '', roleName: '',
     vidPath: '', vidUrl: '', vidName: '', vidMeta: null,
     extraRefs: [], refmods: [], maskPath: '', maskName: '',
-    pins: '', keyframeUntil: 0.9,
+    pins: '', keyframeUntil: 0.9, roleInputMode: 'character', lastCutInfo: null,
     target: '', roleDesc: '', charType: 'realistic', isTurnaround: false, blurMode: 'none',
     aspect: 'auto', mp: '0.98', customW: 736, customH: 1312, durMode: 'preview_5s', startSec: 0,
     lora: 'auto', loraStr: 1.0, extraLoras: [], customPrompt: '', sceneNote: '',
-    sparkReblockReuse: 'on',
+    sparkReblockReuse: 'on', spectral: 'off',
+    dualPass: { enabled: false, splitStep: 0, sampler: 'euler', sparkMode: 'off', lora: 'none', loraStrength: 1.0, extraLoras: [] },
     upscaleMode: 'off',
     upscaler: 'off', upscalerScale: 2, upscalerQuant: 'int8',
     upscalerDetail: 1.0, upscalerInterval: 15, upscalerColorFix: 'lab', upscalerTile: 0, lastUpscaler: 'relayvsr',
     latentUpscaler: 'off', lastLatentUpscaler: '3d_conv_v1', latentUpscalerMode: 'split',
     latentUpscalerS1: 0, latentUpscalerS2: 0, latentUpscalerSplitSigma: '',
-    latentUpscalerDenoise: 0.45, latentUpscalerScale: 2, latentUpscalerSize: '',
+    latentUpscalerDenoise: 0.45, latentUpscalerScale: 2, latentUpscalerSize: '', latentUpscalerSteps: 0,
     controlnet: 'off', controlMedia: '', controlName: '', controlStrength: 1.0, controlStart: 0.0, controlEnd: 1.0,
     dials: [],
+    activePreset: null,
+    begPlugins: { latent: false, pixel: false },
     outName: '', batchCount: 1, batchSeedMode: 'random'
   },
   video: {
@@ -82,6 +85,30 @@ export const state = {
     extendPath: '', extendName: '', extendUrl: '', extendMeta: null,
     extendFrames: 0, extendAt: '', extendNoAudio: false, extendSoft: false,
     maskInvert: false, maskGrow: 0, maskFeather: 8, denoise: 0.85, diffDiffusion: 'auto', facefix: false,
+    reframeMode: 'classic', // 'classic' | 'outpaint' | 'erase'
+    reframeTargetAspect: '16:9',
+    reframeAnchorX: 0.5,
+    reframeAnchorY: 0.5,
+    reframeZoom: 1.0,
+    reframeRegions: [], // [{x0,y0,x1,y1,start_frame,end_frame}]
+    reframeMaskBlendBand: 24,
+    reframeAutoFirstFrame: true,
+    reframeFirstFramePath: '',
+    reframeFirstFrameUrl: '',
+    reframePrepPreview: null,
+    reframeFrame0Url: '',
+    reframeFrame0Meta: null,
+    reframeSceneDesc: '',
+    reframeTargetDesc: '',
+    reframeTool: 'brush', // 'brush' | 'rect' | 'eraser'
+    reframeBrushSize: 40,
+    reframeBlockifyBrush: false,
+    reframeShowGrid: true,
+    reframeRefImagePath: '',
+    reframeRefImageUrl: '',
+    reframeRefImageThumbUrl: '',
+    reframeRefImageName: '',
+    reframeFirstFramePrompt: '',
     refmods: [],
     shotsMode: 'frames', // frames | refmod
     shotsFollowFirst: true,
@@ -90,16 +117,19 @@ export const state = {
     shots: [{ prompt: '', seconds: 5, chain: true }, { prompt: '', seconds: 5, chain: true }],
     prompt: '', aspect: '16:9', mp: '0.98', customW: 1280, customH: 736, seconds: 5, durCustomMode: false,
     audioMode: 'generate', lora: 'auto', loraStr: 1.0, extraLoras: [],
-    sparkReblockReuse: 'on',
+    sparkReblockReuse: 'on', spectral: 'off',
+    dualPass: { enabled: false, splitStep: 0, sampler: 'euler', sparkMode: 'off', lora: 'none', loraStrength: 1.0, extraLoras: [] },
     upscaleMode: 'off',
     upscaler: 'off', upscalerScale: 2, upscalerQuant: 'int8',
     upscalerDetail: 1.0, upscalerInterval: 15, upscalerColorFix: 'lab', upscalerTile: 0, lastUpscaler: 'relayvsr',
     latentUpscaler: 'off', lastLatentUpscaler: '3d_conv_v1', latentUpscalerMode: 'split',
     latentUpscalerS1: 0, latentUpscalerS2: 0, latentUpscalerSplitSigma: '',
-    latentUpscalerDenoise: 0.45, latentUpscalerScale: 2, latentUpscalerSize: '',
+    latentUpscalerDenoise: 0.45, latentUpscalerScale: 2, latentUpscalerSize: '', latentUpscalerSteps: 0,
     controlnet: 'off', controlMedia: '', controlName: '', controlStrength: 1.0, controlStart: 0.0, controlEnd: 1.0,
     dials: [],
     proCustomized: false,
+    activePreset: null,
+    begPlugins: { latent: false, pixel: false },
     outName: '', batchCount: 1, batchSeedMode: 'random'
   },
   image: {
@@ -113,12 +143,15 @@ export const state = {
     colorMatch: 'off', upscaler: 'off', upscalerScale: 2, upscalerQuant: 'int8',
     upscalerDetail: 1.0, upscalerInterval: 15, upscalerColorFix: 'lab', upscalerTile: 0, lastUpscaler: 'relayvsr',
     dials: [],
+    activePreset: null,
+    begPlugins: { latent: false, pixel: false },
     outName: '', batchCount: 1, batchSeedMode: 'random'
   },
   upscale: {
     inputPath: '', inputUrl: '', inputName: '', inputMediaType: '', inputMeta: null,
     upscaler: 'relayvsr', scale: 2, quant: 'int8',
     detail: 1.0, interval: 15, colorFix: 'lab', batchSize: 0, overlap: 2, tile: 0, tileOverlap: 64, noise: 1.0,
+    relayvsrChunkMode: 'auto', relayvsrChunkSec: 30, relayvsrChunkOverlap: 0,
     outName: '', batchCount: 1, batchSeedMode: 'random'
   }
 };
@@ -156,6 +189,7 @@ const MUTABLE_STORE_DEFAULTS = {
   galleryItems: () => [],
   galPageByTask: () => ({ swap: 1, video: 1, image: 1, upscale: 1 }),
   galStarredOnly: () => false,
+  stagePromptExpandedByTask: () => ({}),
   autoShutdownSnap: () => ({ enabled: false, delay_sec: 180, countdown_active: false, remaining_sec: 0, shutdown_at_epoch: null, reason: '' }),
   _autoShutdownTimer: () => null,
   _shutdownPromptedOnce: () => false,
@@ -424,6 +458,9 @@ export const DEPRECATED_UI_ALIASES = {
     tile_overlap: 'tileOverlap',
     batch_count: 'batchCount',
     batch_seed_mode: 'batchSeedMode',
+    relayvsr_chunk_mode: 'relayvsrChunkMode',
+    relayvsr_chunk_sec: 'relayvsrChunkSec',
+    relayvsr_chunk_overlap_frames: 'relayvsrChunkOverlap',
   },
 };
 
@@ -596,6 +633,8 @@ export function captureWorkspacePrefs() {
       latentUpscalerDenoise: state.video.latentUpscalerDenoise ?? 0.45,
       latentUpscalerScale: state.video.latentUpscalerScale || 2,
       latentUpscalerSize: state.video.latentUpscalerSize || '',
+      latentUpscalerSteps: state.video.latentUpscalerSteps || 0,
+      spectral: state.video.spectral || 'off',
       controlnet: state.video.controlnet || 'off',
       controlStrength: state.video.controlStrength ?? 1.0,
       controlStart: state.video.controlStart ?? 0.0,
@@ -643,6 +682,8 @@ export function captureWorkspacePrefs() {
       latentUpscalerDenoise: state.swap.latentUpscalerDenoise ?? 0.45,
       latentUpscalerScale: state.swap.latentUpscalerScale || 2,
       latentUpscalerSize: state.swap.latentUpscalerSize || '',
+      latentUpscalerSteps: state.swap.latentUpscalerSteps || 0,
+      spectral: state.swap.spectral || 'off',
       controlnet: state.swap.controlnet || 'off',
       controlStrength: state.swap.controlStrength ?? 1.0,
       controlStart: state.swap.controlStart ?? 0.0,
@@ -695,11 +736,11 @@ export function captureWorkspacePrefs() {
       'pvCkpt', 'pvDitQuant', 'pvAttnQuant', 'pvTextEnc', 'pvLoraMode', 'pvLora2', 'pvLora2Str',
       'pvVaeEnc', 'pvVaeDec', 'pvCudaGraph', 'pvRefVlmDrop', 'pvRefCache', 'pvCrf', 'pvPixFmt',
       'pvSampler', 'pvSteps', 'pvCfg', 'pvShift', 'pvKnots', 'pvScheduler', 'pvSpark',
-      'pvTau', 'pvWarm', 'pvMinRows', 'pvStepCache', 'pvWinMode', 'pvWinF', 'pvWinO', 'pvWinBlend', 'pvDwd',
+      'pvTau', 'pvWarm', 'pvMinRows', 'pvStepCache', 'pvSpectral', 'pvLuSteps', 'pvWinMode', 'pvWinF', 'pvWinO', 'pvWinBlend', 'pvDwd',
       'pvGuidance', 'pvSlg', 'pvRefinerRes', 'pvMetaMode',
       'psCkpt', 'psDitQuant', 'psAttnQuant', 'psTextEnc', 'psRefTokens', 'psRefCache', 'psVaeDec',
       'psLoraMode', 'psLora2', 'psLora2Str', 'psSampler', 'psSteps', 'psCfg', 'psShift', 'psKnots',
-      'psSpark', 'psTau', 'psWarm', 'psMinRows', 'psStepCache', 'psWinMode', 'psWinF', 'psWinO',
+      'psSpark', 'psTau', 'psWarm', 'psMinRows', 'psStepCache', 'psSpectral', 'psLuSteps', 'psWinMode', 'psWinF', 'psWinO',
       'psWinBlend', 'psAudio', 'psCrf', 'psPixFmt', 'psCudaGraph', 'psGuideMp', 'psStyle', 'psKeepBg',
       'psGuidance', 'psSlg', 'psRefinerRes', 'psMetaMode',
       'piCkpt', 'piDitQuant', 'piAttnQuant', 'piTextEnc', 'piVae', 'piLora2', 'piLora2Str',
@@ -751,8 +792,24 @@ export function restoreWorkspacePrefs() {
     if (typeof p.expertOverride === 'boolean' && p.expertOverride !== store.expertOverride) {
       call('toggleExpertOverride', p.expertOverride, { skipSave: true });
     }
+    let migratedPikaLora = false;
     if (p.video) {
       const v = p.video;
+      const ctrl = p.controls && typeof p.controls === 'object' ? p.controls : {};
+      const sampler = String(ctrl.pvSampler || '').trim().toLowerCase();
+      const knots = String(ctrl.pvKnots || '').replace(/\s+/g, '');
+      const pikaCurve = sampler === 'lcm' || knots === PIKA_6STEP_KNOTS.replace(/\s+/g, '');
+      const savedLora = String(v.lora || ctrl.pvLora || '').trim().toLowerCase();
+      if (pikaCurve && (savedLora === '' || savedLora === 'none' || savedLora === 'auto')) {
+        const catalog = store.appStatus?.models?.catalog || globalThis.appStatus?.models?.catalog || [];
+        const item = catalog.find(x => x && x.installed && (x.id === 'lora_pika_fl2va_6step' || x.id === 'lora_pika_ref2va_6step'));
+        const matched = String(item?.matched_file || '').trim() || String(item?.abs_path || '').replace(/\\/g, '/').split('/').pop();
+        const resolved = matched || 'auto_pika';
+        v.lora = resolved;
+        ctrl.pvLora = resolved;
+        p.controls = ctrl;
+        migratedPikaLora = true;
+      }
       if (v.customW) state.video.customW = Number(v.customW);
       if (v.customH) state.video.customH = Number(v.customH);
       if (v.submode) call('setVidSubmode', v.submode);
@@ -771,6 +828,8 @@ export function restoreWorkspacePrefs() {
       if (v.latentUpscalerDenoise != null) call('syncLatentUpscale', 'video', 'denoise', v.latentUpscalerDenoise);
       if (v.latentUpscalerScale) call('syncLatentUpscale', 'video', 'scaleSel', v.latentUpscalerSize ? 'custom' : v.latentUpscalerScale);
       if (v.latentUpscalerSize) call('syncLatentUpscale', 'video', 'size', v.latentUpscalerSize);
+      if (v.latentUpscalerSteps != null) call('syncLatentUpscale', 'video', 'steps', v.latentUpscalerSteps);
+      if (v.spectral) state.video.spectral = v.spectral;
       if (v.upscaler) call('syncChainedUpscale', 'video', 'upscaler', v.upscaler);
       if (v.controlnet) call('syncControlField', 'video', 'controlnet', v.controlnet);
       if (v.extendFrames != null) call('syncExtendField', 'frames', v.extendFrames);
@@ -797,6 +856,8 @@ export function restoreWorkspacePrefs() {
       if (s.sparkReblockReuse) call('syncSparkReblockReuse', 'swap', s.sparkReblockReuse);
       if (s.latentUpscaler) call('syncLatentUpscale', 'swap', 'latentUpscaler', s.latentUpscaler);
       if (s.latentUpscalerMode) call('syncLatentUpscale', 'swap', 'mode', s.latentUpscalerMode);
+      if (s.latentUpscalerSteps != null) call('syncLatentUpscale', 'swap', 'steps', s.latentUpscalerSteps);
+      if (s.spectral) state.swap.spectral = s.spectral;
       if (s.upscaler) call('syncChainedUpscale', 'swap', 'upscaler', s.upscaler);
       state.swap.batchCount = Number(s.batchCount) || 1;
       state.swap.batchSeedMode = s.batchSeedMode || 'random';
@@ -831,6 +892,12 @@ export function restoreWorkspacePrefs() {
     if (p.mode && (p.mode === 'beginner' || p.mode === 'pro') && p.mode !== store.mode) call('setMode', p.mode);
     if (p.task && ['swap', 'video', 'image', 'upscale'].includes(p.task) && p.task !== store.task) call('setTask', p.task);
     call('syncBatchUiFromState');
+    if (migratedPikaLora) {
+      const migratedSnapshot = captureWorkspacePrefs();
+      migratedSnapshot.video = { ...(migratedSnapshot.video || {}), lora: p.video?.lora || migratedSnapshot.video?.lora };
+      migratedSnapshot.controls = { ...(migratedSnapshot.controls || {}), ...(p.controls || {}) };
+      try { localStorage.setItem(WORKSPACE_PREFS_KEY, JSON.stringify(migratedSnapshot)); } catch {}
+    }
     return true;
   } catch {
     return false;
@@ -841,16 +908,25 @@ export function resetWorkspacePrefs() {
   clearTimeout(store._wsSaveTimer);
   store._workspacePrefsReady = false;
   try {
-    if (typeof localStorage.removeItem === 'function') localStorage.removeItem(WORKSPACE_PREFS_KEY);
-    else localStorage.setItem(WORKSPACE_PREFS_KEY, '');
+    if (typeof localStorage.removeItem === 'function') {
+      localStorage.removeItem(WORKSPACE_PREFS_KEY);
+      localStorage.removeItem('tela_beginner_last_v1');
+    } else {
+      localStorage.setItem(WORKSPACE_PREFS_KEY, '');
+      localStorage.setItem('tela_beginner_last_v1', '');
+    }
   } catch {}
   state.video.extendFrames = 0;
   state.video.extendAt = '';
   state.video.extendNoAudio = false;
   state.video.extendSoft = false;
+  state.video.spectral = 'off';
+  state.swap.spectral = 'off';
+  state.video.latentUpscalerSteps = 0;
+  state.swap.latentUpscalerSteps = 0;
   _applyCtrlVals({
-    pvGuidance: '', pvSlg: '', pvRefinerRes: 'auto', pvMetaMode: 'embed',
-    psGuidance: '', psSlg: '', psRefinerRes: 'auto', psMetaMode: 'embed',
+    pvGuidance: '', pvSlg: '', pvRefinerRes: 'auto', pvMetaMode: 'embed', pvSpectral: 'off', pvLuSteps: '0',
+    psGuidance: '', psSlg: '', psRefinerRes: 'auto', psMetaMode: 'embed', psSpectral: 'off', psLuSteps: '0',
     piGuidance: '', piSlg: '', piRefinerRes: 'auto', piMetaMode: 'embed',
   });
   if (typeof globalThis.toast === 'function') globalThis.toast('已恢复默认工作区参数');

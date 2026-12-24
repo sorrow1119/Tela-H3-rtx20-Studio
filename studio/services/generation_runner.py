@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 from typing import Any, Callable
 import uuid
@@ -47,7 +48,7 @@ from studio.compilers.specs_features import (
     _parse_refmod_entries,
 )
 from studio.core.config_store import _fallback_model_roots, _tela_runtime_env, load_config
-from studio.core.context import OUTPUT_DIR, app_attr
+from studio.core.context import OUTPUT_DIR, app_attr, no_window_flags
 from studio.core.hardware_doctor import _win_short_path, find_tool, get_cached_doctor, run_tela_doctor
 from studio.core.integrity_guard import enforce_task_integrity_or_raise
 from studio.model_registry import scan_models_directory
@@ -88,17 +89,52 @@ def _prepare_render_out_path(out_path: Path) -> tuple[Path, bool]:
     return stage_path, True
 
 
+def _tela_sidecar_pairs(src_media: Path, dst_media: Path) -> list[tuple[Path, Path]]:
+    """Returns candidate tela `--metadata sidecar` JSON paths (excluding `.meta.json`)."""
+    src_meta = src_media.with_suffix(".meta.json")
+    dst_meta = dst_media.with_suffix(".meta.json")
+    candidates = [
+        (Path(f"{src_media}.json"), Path(f"{dst_media}.json")),
+        (src_media.with_suffix(".json"), dst_media.with_suffix(".json")),
+    ]
+    pairs: list[tuple[Path, Path]] = []
+    for src_sc, dst_sc in candidates:
+        if (
+            src_sc == src_meta
+            or dst_sc == dst_meta
+            or src_sc.name.lower().endswith(".meta.json")
+            or dst_sc.name.lower().endswith(".meta.json")
+        ):
+            continue
+        if (src_sc, dst_sc) not in pairs:
+            pairs.append((src_sc, dst_sc))
+    return pairs
+
+
+def _move_with_copy_fallback(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.move(str(src), str(dst))
+    except OSError:
+        shutil.copy2(str(src), str(dst))
+        src.unlink(missing_ok=True)
+
+
+def _cleanup_media_and_sidecars(media_path: Path) -> None:
+    media_path.unlink(missing_ok=True)
+    for sidecar_path, _ in _tela_sidecar_pairs(media_path, media_path):
+        sidecar_path.unlink(missing_ok=True)
+
+
 def _finalize_render_out_path(tela_target: Path, final_out_path: Path, staged: bool) -> None:
     if not staged:
         return
     if not tela_target.is_file():
         return
-    final_out_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        shutil.move(str(tela_target), str(final_out_path))
-    except OSError:
-        shutil.copy2(str(tela_target), str(final_out_path))
-        tela_target.unlink(missing_ok=True)
+    _move_with_copy_fallback(tela_target, final_out_path)
+    for src_sc, dst_sc in _tela_sidecar_pairs(tela_target, final_out_path):
+        if src_sc.is_file() and src_sc != dst_sc:
+            _move_with_copy_fallback(src_sc, dst_sc)
 
 
 def _write_utf8_prompt_file(prefix: str, prompt_text: str) -> Path:
@@ -254,6 +290,9 @@ def _stage_tela_cmd_for_windows(cmd: list[str]) -> tuple[list[str], list[Path]]:
             i += 2
         elif flag == "--controlnet":
             out[i + 1] = stage_colon(val, staged_files, prefix="cn")
+            i += 2
+        elif flag == "--lora":
+            out[i + 1] = stage_colon(val, staged_files, prefix="lora")
             i += 2
         elif flag == "--latent-upscaler":
             out[i + 1] = stage_colon(val, staged_files, prefix="lup")
@@ -539,6 +578,218 @@ def _enforce_worker_integrity() -> None:
         raise RuntimeError(str(msg or "完整性校验未通过")) from exc
 
 
+_RELAYVSR_AUTO_CHUNK_THRESHOLD_SEC = 45.0
+_RELAYVSR_DEFAULT_CHUNK_SEC = 30.0
+
+
+def _locate_relayvsr_io_indices(cmd: list[str]) -> tuple[bool, int, int]:
+    """Detects a `tela upscale` RelayVSR invocation and returns `(is_relay, in_val_idx, out_val_idx)`."""
+    if not cmd or "upscale" not in cmd[:4]:
+        return False, -1, -1
+    if not any("relayvsr" in str(arg).lower() for arg in cmd):
+        return False, -1, -1
+    in_idx = -1
+    out_idx = -1
+    for idx in range(len(cmd) - 1):
+        tok = str(cmd[idx])
+        if tok in ("-i", "--input") and in_idx < 0:
+            in_idx = idx + 1
+        elif tok in ("-o", "--output") and out_idx < 0:
+            out_idx = idx + 1
+    return (in_idx > 0 and out_idx > 0), in_idx, out_idx
+
+
+def _preserve_stage1_artifact(stage2_tmp_p: Path, out_path: Path) -> Path:
+    """Moves a completed Stage 1 intermediate video (+ sidecars) to a durable sibling path on Stage 2 failure."""
+    saved_p = out_path.with_name(f"{out_path.stem}_stage1_saved{out_path.suffix or '.mp4'}")
+    try:
+        saved_p.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(stage2_tmp_p), str(saved_p))
+        for src_sc, dst_sc in _tela_sidecar_pairs(stage2_tmp_p, saved_p):
+            if src_sc.is_file():
+                try:
+                    shutil.move(str(src_sc), str(dst_sc))
+                except OSError:
+                    pass
+        return saved_p
+    except OSError:
+        return stage2_tmp_p
+
+
+def _run_tela_cmd_with_relayvsr_chunking(
+    cmd: list[str],
+    *,
+    tasks: Any,
+    runtime_env: dict[str, str],
+    tela_caps: dict[str, Any] | None = None,
+    chunk_mode: str = "auto",
+    chunk_sec_override: float = 0.0,
+    overlap_frames: int = 0,
+) -> int:
+    """Runs a Tela CLI command; uses native O(1) RelayVSR streaming on tela>=0.5.26 or FFmpeg chunking fallback/custom."""
+    is_relay, in_idx, out_idx = _locate_relayvsr_io_indices(cmd)
+    if not is_relay or tasks is None:
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    mode_low = (chunk_mode or "auto").strip().lower()
+    if mode_low not in ("auto", "custom", "off"):
+        mode_low = "auto"
+    raw_chunk_env = os.environ.get("TELA_RELAYVSR_CHUNK_SEC", "").strip()
+    if mode_low == "off":
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    streaming_native = bool((tela_caps or {}).get("relayvsr_streaming", False))
+    if mode_low == "auto" and not raw_chunk_env and streaming_native:
+        tasks.log("检测到 tela v0.5.26+ 原生 O(1) 流式 RelayVSR，已启用单遍直通（免切片无缝拼接）。")
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    if mode_low == "custom":
+        try:
+            chunk_sec = max(5.0, min(300.0, float(chunk_sec_override or _RELAYVSR_DEFAULT_CHUNK_SEC)))
+        except (TypeError, ValueError):
+            chunk_sec = _RELAYVSR_DEFAULT_CHUNK_SEC
+        ov_frames = max(0, min(24, int(overlap_frames or 0)))
+    else:
+        try:
+            chunk_sec = float(raw_chunk_env) if raw_chunk_env else _RELAYVSR_DEFAULT_CHUNK_SEC
+        except ValueError:
+            chunk_sec = _RELAYVSR_DEFAULT_CHUNK_SEC
+        ov_frames = max(0, min(24, int(overlap_frames or 0)))
+    if chunk_sec <= 0:
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    in_path = Path(str(cmd[in_idx]))
+    out_path = Path(str(cmd[out_idx]))
+    if not in_path.is_file() or not _is_video_path(str(in_path)):
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    meta = app_attr("probe_media_file", probe_media_file)(in_path)
+    dur = float(meta.get("duration") or 0.0)
+    fps = float(meta.get("fps") or 0.0) or 24.0
+    threshold = chunk_sec * 1.05 if mode_low == "custom" else max(_RELAYVSR_AUTO_CHUNK_THRESHOLD_SEC, chunk_sec * 1.35)
+    if dur <= threshold:
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    ffmpeg = app_attr("find_tool", find_tool)("ffmpeg")
+    if not ffmpeg:
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    chunk_dir = _safe_tela_io_dir() / f"relay_seg_{secrets.token_hex(4)}"
+    try:
+        chunk_dir.mkdir(parents=True, exist_ok=True)
+        subproc_kw: dict[str, Any] = {"creationflags": no_window_flags()} if os.name == "nt" else {}
+        segments: list[Path] = []
+        trim_leading_frames: list[int] = []
+        if ov_frames > 0:
+            ov_sec = ov_frames / max(fps, 1.0)
+            seg_idx = 0
+            cur_start = 0.0
+            while cur_start < dur - 0.05:
+                lead_ov = 0 if seg_idx == 0 else ov_frames
+                extract_start = max(0.0, cur_start - (ov_sec if seg_idx > 0 else 0.0))
+                seg_end = min(dur, cur_start + chunk_sec)
+                seg_len = max(0.1, seg_end - extract_start)
+                seg_p = chunk_dir / f"seg_{seg_idx:03d}.mp4"
+                split_res = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-ss", f"{extract_start:.6f}", "-t", f"{seg_len:.6f}",
+                        "-i", str(in_path),
+                        "-map", "0:v:0", "-an",
+                        "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast",
+                        str(seg_p),
+                    ],
+                    capture_output=True, text=True, timeout=600, **subproc_kw,
+                )
+                if split_res.returncode != 0 or not seg_p.is_file():
+                    return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+                segments.append(seg_p)
+                trim_leading_frames.append(lead_ov)
+                cur_start += chunk_sec
+                seg_idx += 1
+        else:
+            seg_pattern = str(chunk_dir / "seg_%03d.mp4")
+            split_res = subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(in_path),
+                    "-map", "0:v:0", "-an",
+                    "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast",
+                    "-f", "segment", "-segment_time", f"{chunk_sec:g}",
+                    "-reset_timestamps", "1",
+                    seg_pattern,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                **subproc_kw,
+            )
+            segments = sorted(chunk_dir.glob("seg_*.mp4"))
+            trim_leading_frames = [0] * len(segments)
+            if split_res.returncode != 0 or len(segments) < 2:
+                return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+        if len(segments) < 2:
+            return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+        total = len(segments)
+        ov_note = f"，重叠 {ov_frames} 帧" if ov_frames > 0 else ""
+        tasks.log(f"检测到长视频（{dur:.1f}s），RelayVSR 启用分段超分（共 {total} 段，每段约 {chunk_sec:g}s{ov_note}）...")
+        upscaled_parts: list[Path] = []
+        for idx, (seg_p, lead_trim) in enumerate(zip(segments, trim_leading_frames), 1):
+            up_p = chunk_dir / f"up_{idx - 1:03d}.mp4"
+            seg_cmd = list(cmd)
+            seg_cmd[in_idx] = str(seg_p)
+            seg_cmd[out_idx] = str(up_p)
+            tasks.log(f"▶ RelayVSR 分段超分 [{idx}/{total}] ({seg_p.name}) ...")
+            rc = tasks.run_cmd(seg_cmd, env=runtime_env, capture_tela_hud=True)
+            if rc != 0 or not up_p.is_file():
+                return rc if rc != 0 else 1
+            if lead_trim > 0:
+                trimmed_p = chunk_dir / f"up_trim_{idx - 1:03d}.mp4"
+                trim_res = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", str(up_p),
+                        "-vf", f"select=gte(n\\,{lead_trim}),setpts=PTS-STARTPTS",
+                        "-an",
+                        "-c:v", "libx264", "-crf", "14", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                        str(trimmed_p),
+                    ],
+                    capture_output=True, text=True, timeout=600, **subproc_kw,
+                )
+                if trim_res.returncode != 0 or not trimmed_p.is_file():
+                    return 1
+                upscaled_parts.append(trimmed_p)
+            else:
+                upscaled_parts.append(up_p)
+
+        concat_list = chunk_dir / "concat.txt"
+        concat_lines = [f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for p in upscaled_parts]
+        concat_list.write_text("\n".join(concat_lines) + "\n", encoding="utf-8")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        tasks.log(f"▶ 正在无损拼接 {total} 段超分成片并保留原视频音轨...")
+        for audio_codec in ("copy", "aac"):
+            mux_cmd = [
+                ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "concat", "-safe", "0", "-i", str(concat_list),
+                "-i", str(in_path),
+                "-map", "0:v:0", "-map", "1:a?",
+                "-c:v", "copy",
+                "-c:a", audio_codec,
+                *(["-b:a", "192k"] if audio_codec == "aac" else []),
+                "-shortest",
+                str(out_path),
+            ]
+            mux_res = subprocess.run(mux_cmd, capture_output=True, text=True, timeout=600, **subproc_kw)
+            if mux_res.returncode == 0 and out_path.is_file():
+                return 0
+        tasks.log(f"分段拼接失败：{mux_res.stderr.strip()[:240]}")
+        return 1
+    finally:
+        shutil.rmtree(chunk_dir, ignore_errors=True)
+
+
 def _execute_planned_tela_cmds(
     plan: dict[str, Any],
     cfg: dict[str, Any],
@@ -548,32 +799,79 @@ def _execute_planned_tela_cmds(
     *,
     stage1_log: str = "",
     stage2_log: str = "",
+    tela_caps: dict[str, Any] | None = None,
+    relayvsr_chunk_mode: str = "auto",
+    relayvsr_chunk_sec: float = 0.0,
+    relayvsr_chunk_overlap_frames: int = 0,
 ) -> int:
-    """Execute 1-stage or 2-stage (`post_upscale_cmd`) Tela commands and finalize staged output."""
+    """Execute 1-stage, dual-pass (`dual_pass_cmd`), or 2-stage (`post_upscale_cmd`) Tela commands."""
     _enforce_worker_integrity()
     tasks = app_attr("TASKS", None)
     runtime_env = app_attr("_tela_runtime_env", _tela_runtime_env)(cfg)
+    if tela_caps is None:
+        from studio.core.hardware_doctor import compute_tela_capabilities as _comp_caps, get_tela_version as _gtv
+        eff_ver = str((plan.get("effective") or {}).get("tela_version") or _gtv() or "")
+        tela_caps = _comp_caps(eff_ver, probe_cli=False)
+    chunk_kw = {
+        "tela_caps": tela_caps,
+        "chunk_mode": relayvsr_chunk_mode,
+        "chunk_sec_override": relayvsr_chunk_sec,
+        "overlap_frames": relayvsr_chunk_overlap_frames,
+    }
+    dual_pass_cmd = plan.get("dual_pass_cmd") or []
+    dual_pass_latent_p = (
+        Path(plan["dual_pass_latent_path"])
+        if (dual_pass_cmd and plan.get("dual_pass_latent_path"))
+        else None
+    )
     post_upscale_cmd = plan.get("post_upscale_cmd") or []
     stage2_tmp_p = Path(plan["stage2_tmp_path"]) if (post_upscale_cmd and plan.get("stage2_tmp_path")) else None
     rc = -1
+    preserved_stage1_p: Path | None = None
     try:
-        if post_upscale_cmd and stage2_tmp_p is not None:
+        if dual_pass_cmd and dual_pass_latent_p is not None:
+            eff_dp = plan.get("effective") or {}
+            dp_s = eff_dp.get("dual_pass_split_step") or "?"
+            dp_sig = eff_dp.get("dual_pass_sigma")
+            sig_note = f"，σ={dp_sig:g}" if dp_sig is not None else ""
+            if tasks is not None:
+                tasks.log(f"▶ [双采阶段 1/2] 正在执行一采（截断于第 {dp_s} 步{sig_note}，输出中间潜空间）...")
+            rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
+            if rc == 0 and dual_pass_latent_p.is_file():
+                if tasks is not None:
+                    tasks.log(
+                        f"▶ [双采阶段 2/2] 一采完成，正在从潜空间续采（{eff_dp.get('dual_pass_sampler') or 'euler'} · Spark={eff_dp.get('dual_pass_spark_mode') or 'off'}）..."
+                    )
+                rc = _run_tela_cmd_with_relayvsr_chunking(dual_pass_cmd, tasks=tasks, runtime_env=runtime_env, **chunk_kw)
+            elif rc == 0 and tasks is not None:
+                rc = -1
+                tasks.log(f"✗ 双采阶段 1 未生成预期潜空间文件：{dual_pass_latent_p.name}")
+        elif post_upscale_cmd and stage2_tmp_p is not None:
             if stage1_log and tasks is not None:
                 tasks.log(stage1_log)
             rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
             if rc == 0 and stage2_tmp_p.is_file():
                 if stage2_log and tasks is not None:
                     tasks.log(stage2_log)
-                rc = tasks.run_cmd(post_upscale_cmd, env=runtime_env, capture_tela_hud=True)
+                rc = _run_tela_cmd_with_relayvsr_chunking(post_upscale_cmd, tasks=tasks, runtime_env=runtime_env, **chunk_kw)
+                if rc != 0 and stage2_tmp_p.is_file():
+                    preserved_stage1_p = _preserve_stage1_artifact(stage2_tmp_p, out_path)
+                    plan["_preserved_stage1_path"] = str(preserved_stage1_p)
+                    if tasks is not None:
+                        tasks.log(
+                            f"⚠ 阶段 2 像素超分失败，已保留阶段 1 已完成视频：{preserved_stage1_p.name}（可直接拖入「高清超分」重试，无需重跑前段）"
+                        )
         else:
-            rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
+            rc = _run_tela_cmd_with_relayvsr_chunking(plan["cmd"], tasks=tasks, runtime_env=runtime_env, **chunk_kw)
         if rc == 0:
             _finalize_render_out_path(tela_out_path, out_path, is_staged)
     finally:
-        if stage2_tmp_p is not None:
-            stage2_tmp_p.unlink(missing_ok=True)
+        if dual_pass_latent_p is not None:
+            dual_pass_latent_p.unlink(missing_ok=True)
+        if stage2_tmp_p is not None and preserved_stage1_p is None:
+            _cleanup_media_and_sidecars(stage2_tmp_p)
         if is_staged:
-            tela_out_path.unlink(missing_ok=True)
+            _cleanup_media_and_sidecars(tela_out_path)
     return rc
 
 
@@ -643,7 +941,17 @@ def _worker_gen_image(
             tasks.log(f"执行超清生图 ({size}, 底座: {final_ckpt}, 参考图={len(refs)}) ...")
         tasks.log(f"实际随机种子：{actual_seed}" if orig_seed < 0 else f"固定种子：{actual_seed}")
 
-    rc = _execute_planned_tela_cmds(plan, cfg, tela_out_path, out_path, is_staged)
+    rc = _execute_planned_tela_cmds(
+        plan,
+        cfg,
+        tela_out_path,
+        out_path,
+        is_staged,
+        tela_caps=doc.get("tela_caps") if isinstance(doc, dict) else None,
+        relayvsr_chunk_mode=str(getattr(req, "relayvsr_chunk_mode", "auto") or "auto"),
+        relayvsr_chunk_sec=float(getattr(req, "relayvsr_chunk_sec", 30.0) or 30.0),
+        relayvsr_chunk_overlap_frames=int(getattr(req, "relayvsr_chunk_overlap_frames", 0) or 0),
+    )
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
         raise RuntimeError(f"生图失败：{err or '请点击上方日志查看详情'}")
@@ -651,7 +959,8 @@ def _worker_gen_image(
     cm_mode = (getattr(req, "color_match", "off") or "off").strip().lower()
     if cm_mode in ("reinhard", "mean"):
         cm_src_raw = (req.canvas_path or "").strip() if ((req.image_submode or "").strip().lower() == "inpaint" and (req.canvas_path or "").strip()) else (refs[0] if refs else "")
-        if cm_src_raw and app_attr("_color_match_image", _color_match_image)(out_path, Path(cm_src_raw), cm_mode):
+        cm_src_path = _parse_ref_item_modifiers(cm_src_raw)["path"]
+        if cm_src_path and app_attr("_color_match_image", _color_match_image)(out_path, Path(cm_src_path), cm_mode):
             if tasks is not None:
                 tasks.log(f"已应用源图色彩还原 ({cm_mode})。")
 
@@ -827,13 +1136,126 @@ def _worker_gen_video(
     tela_out_path: Path | None = None
     is_staged = False
     inpaint_temp_files: list[Path] = []
+    reframe_stage_dir: Path | None = None
     inpaint_trim_target = 0
-    ffmpeg_inp = find_fn("ffmpeg") if (not is_dub and submode == "inpaint" and canvas_p and Path(canvas_p).is_file() and _is_video_path(canvas_p)) else ""
+    reframe_mode = (getattr(req, "reframe_mode", "") or "").strip().lower()
+    is_reframe = (not is_dub and submode == "inpaint" and reframe_mode in ("outpaint", "erase"))
+    ffmpeg_inp = find_fn("ffmpeg") if (not is_dub and not is_reframe and submode == "inpaint" and canvas_p and Path(canvas_p).is_file() and _is_video_path(canvas_p)) else ""
     rc = -1
     eff: dict[str, Any] = {}
     effective_ckpt = ""
     effective_lora = ""
     try:
+        if is_reframe:
+            import time as _rf_time
+            from studio.services.reframe_prep import build_reframe_ref2va_prompt
+            from studio.services.reframe_service import run_reframe_first_frame_completion, run_reframe_prepare_service
+            from studio.schemas import ReframePrepareReq
+
+            if not canvas_p or not Path(canvas_p).is_file():
+                raise RuntimeError("请先上传原视频底板 (--canvas)")
+            if tasks is not None:
+                tasks.log("▶ [ReFrame 前处理] 正在生成平灰 RGB(128,128,128) 粗剪轨、32×32×(1+4+4) 无损遮罩与引导轨...")
+            reframe_stage_dir = safe_dir_fn() / f"reframe_{ts}_{uuid.uuid4().hex[:6]}"
+            reframe_stage_dir.mkdir(parents=True, exist_ok=True)
+            staged_replace_ref: Path | None = None
+            replace_ref_raw = str(getattr(req, "reframe_replace_image", "") or "").strip()
+            if reframe_mode == "erase" and replace_ref_raw:
+                rep_src = Path(replace_ref_raw)
+                if not rep_src.is_file():
+                    raise RuntimeError("找不到替换参考图文件")
+                staged_replace_ref = reframe_stage_dir / f"replace_ref{rep_src.suffix.lower() or '.png'}"
+                shutil.copy2(rep_src, staged_replace_ref)
+            rf_req = ReframePrepareReq(
+                canvas_path=canvas_p,
+                mode=reframe_mode,
+                target_aspect=str(getattr(req, "reframe_target_aspect", "") or req.aspect or "16:9"),
+                mp=req.mp or "0.98",
+                size=req.size or "",
+                anchor_x=float(getattr(req, "reframe_anchor_x", 0.5) if getattr(req, "reframe_anchor_x", None) is not None else 0.5),
+                anchor_y=float(getattr(req, "reframe_anchor_y", 0.5) if getattr(req, "reframe_anchor_y", None) is not None else 0.5),
+                zoom=float(getattr(req, "reframe_zoom", 1.0) if getattr(req, "reframe_zoom", None) is not None else 1.0),
+                regions=list(getattr(req, "reframe_regions", None) or []),
+                mask_blend_band=int(getattr(req, "reframe_mask_blend_band", 24) if getattr(req, "reframe_mask_blend_band", None) is not None else 24),
+                scene_desc=str(getattr(req, "reframe_scene_desc", "") or ""),
+                target_desc=str(getattr(req, "reframe_target_desc", "") or ""),
+                seconds=float(req.seconds or 0.0),
+                replace_ref_image=str(staged_replace_ref) if staged_replace_ref else "",
+            )
+            prep_info = run_reframe_prepare_service(rf_req, work_dir=reframe_stage_dir)
+            target_size = str(prep_info["target_size"])
+            frames = int(prep_info["aligned_frames"])
+
+            pic1_p = str(getattr(req, "reframe_first_frame_path", "") or "").strip()
+            if pic1_p and Path(pic1_p).is_file():
+                if tasks is not None:
+                    tasks.log("复用用户已确认的首帧补全图")
+            elif bool(getattr(req, "reframe_auto_first_frame", True)):
+                pic1_p = ""
+                ff_res = run_reframe_first_frame_completion(
+                    prep_info,
+                    cfg,
+                    doc,
+                    seed=actual_seed,
+                    steps=6,
+                    allow_skip_if_missing=True,
+                    custom_first_frame_prompt=str(getattr(req, "reframe_first_frame_prompt", "") or ""),
+                    log_fn=(tasks.log if tasks is not None else None),
+                )
+                if ff_res.get("skipped"):
+                    if tasks is not None:
+                        tasks.log("提示：未检测到 H3-Image 首帧补全底座，跳过自动首帧补全，直接执行视频重绘。")
+                else:
+                    pic1_p = str(ff_res.get("first_frame_path") or "")
+                    if tasks is not None:
+                        tasks.log(f"首帧补全完成（{ff_res.get('elapsed_sec', 0)}s），等待显存释放后进入视频重绘...")
+                    _rf_time.sleep(3.0)
+            else:
+                pic1_p = ""
+
+            rf_refs = (
+                ([f"{pic1_p}:match"] if pic1_p else [])
+                + ([str(staged_replace_ref)] if staged_replace_ref else [])
+                + [str(prep_info["video1_guide_mp4"])]
+            )
+            if not prompt:
+                prompt = build_reframe_ref2va_prompt(
+                    mode=reframe_mode,
+                    scene_description=str(prep_info.get("scene_desc") or "a continuous realistic live-action scene"),
+                    target_description=str(prep_info.get("target_desc") or ""),
+                    has_picture_ref=bool(pic1_p),
+                    has_replace_ref=bool(staged_replace_ref),
+                )
+            elif not req.keep_raw_prompt and "<Video 1>" not in prompt:
+                prompt = build_reframe_ref2va_prompt(
+                    mode=reframe_mode,
+                    scene_description=prompt,
+                    target_description=str(prep_info.get("target_desc") or ""),
+                    has_picture_ref=bool(pic1_p),
+                    has_replace_ref=bool(staged_replace_ref),
+                )
+
+            eff_req = eff_req.model_copy(
+                update={
+                    "canvas_path": str(prep_info["rough_cut_mp4"]),
+                    "mask_path": str(prep_info["aligned_mask_mov"]),
+                    "ref_items": rf_refs,
+                    "denoise": 1.0,
+                    "diff_diffusion": "off",
+                    "mask_grow": 0,
+                    "mask_feather": 0,
+                    "mask_invert": False,
+                    "size": target_size,
+                    "aspect": "custom",
+                    "keep_raw_prompt": True,
+                }
+            )
+            if req.audio_mode in ("auto", "forced"):
+                if prep_info.get("has_audio"):
+                    audio_resolved = str(prep_info["rough_cut_mp4"])
+                else:
+                    audio_resolved = ""
+                    eff_req = eff_req.model_copy(update={"audio_mode": "generate"})
         if ffmpeg_inp:
             cmeta = probe_fn(Path(canvas_p))
             orig_cf = int(cmeta.get("nb_frames") or 0)
@@ -986,9 +1408,13 @@ def _worker_gen_video(
                 sf.unlink(missing_ok=True)
             except OSError:
                 pass
+        if reframe_stage_dir is not None:
+            shutil.rmtree(reframe_stage_dir, ignore_errors=True)
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
-        raise RuntimeError(f"视频生成失败：{err or '请点击上方日志查看详情'}")
+        saved_s1 = str(plan.get("_preserved_stage1_path") or "").strip()
+        keep_note = f"（已保留阶段 1 视频：{Path(saved_s1).name}）" if saved_s1 else ""
+        raise RuntimeError(f"视频生成失败：{err or '请点击上方日志查看详情'}{keep_note}")
 
     if not is_dub and inpaint_trim_target > 0 and ffmpeg_inp:
         raw_out_meta = probe_fn(out_path)
@@ -1297,7 +1723,7 @@ def _worker_gen_swap(
         extra_imgs: list[Path] = []
         extra_roles: list[str] = []
         for idx, raw_extra in enumerate(req.extra_ref_images):
-            cleaned_extra = str(raw_extra or "").strip()
+            cleaned_extra = _parse_ref_item_modifiers(str(raw_extra or ""))["path"]
             if cleaned_extra and Path(cleaned_extra).is_file():
                 extra_imgs.append(Path(cleaned_extra))
                 extra_roles.append(str(raw_roles[idx]).strip() if idx < len(raw_roles) else "")
@@ -1376,7 +1802,9 @@ def _worker_gen_swap(
             guide_input_path.unlink(missing_ok=True)
         if rc != 0 or not out_path.is_file():
             err = tasks.last_tela_error() if tasks is not None else ""
-            raise RuntimeError(f"换人渲染失败：{err or '请点击上方日志查看详情'}")
+            saved_s1 = str(plan.get("_preserved_stage1_path") or "").strip()
+            keep_note = f"（已保留阶段 1 视频：{Path(saved_s1).name}）" if saved_s1 else ""
+            raise RuntimeError(f"换人渲染失败：{err or '请点击上方日志查看详情'}{keep_note}")
     except BaseException:
         orig_ref_path.unlink(missing_ok=True)
         guide_input_path.unlink(missing_ok=True)
@@ -1498,7 +1926,17 @@ def _worker_gen_upscale(
         if not is_relay:
             tasks.log(f"实际随机种子：{actual_seed}" if orig_seed < 0 else f"固定种子：{actual_seed}")
 
-    rc = _execute_planned_tela_cmds(plan, cfg, tela_out_path, out_path, is_staged)
+    rc = _execute_planned_tela_cmds(
+        plan,
+        cfg,
+        tela_out_path,
+        out_path,
+        is_staged,
+        tela_caps=doc.get("tela_caps") if isinstance(doc, dict) else None,
+        relayvsr_chunk_mode=str(getattr(req, "relayvsr_chunk_mode", "auto") or "auto"),
+        relayvsr_chunk_sec=float(getattr(req, "relayvsr_chunk_sec", 30.0) or 30.0),
+        relayvsr_chunk_overlap_frames=int(getattr(req, "relayvsr_chunk_overlap_frames", 0) or 0),
+    )
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
         raise RuntimeError(f"高清超分失败：{err or '请点击上方日志查看详情'}")
@@ -1803,6 +2241,7 @@ __all__ = [
     "_stage_tela_input_path",
     "_stage_tela_mask_spec",
     "_stage_tela_ref_spec",
+    "_tela_sidecar_pairs",
     "_unwrap_nested_swap_prompt",
     "_worker_gen_image",
     "_worker_gen_swap",

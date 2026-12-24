@@ -40,6 +40,8 @@ from studio.core.config_store import (
     _normalize_model_download_source,
     _normalize_preview_mode,
     _normalize_text_quant,
+    _normalize_video_codec,
+    _normalize_video_preset,
     _resolve_comfy_models_dir,
     _tela_runtime_env,
     load_config,
@@ -134,27 +136,6 @@ from studio.updater import (
 # ==============================================================================
 # Tela Studio Self-Updater & Compatible Tela Engine Metadata
 # ==============================================================================
-def _evaluate_tela_compatibility_for_backend(
-    local_version: str,
-    tela_exists: bool,
-    *,
-    min_tela_version: str,
-    best_tela_version: str,
-) -> dict[str, Any]:
-    """Expose the wawo sm_75 port as compatible without changing protected updater code."""
-    result = evaluate_tela_compatibility(
-        local_version,
-        tela_exists,
-        min_tela_version=min_tela_version,
-        best_tela_version=best_tela_version,
-    )
-    normalized = str(local_version or "").strip().lower().lstrip("v")
-    if tela_exists and normalized == "0.4.27":
-        result["status"] = "optimal"
-        result["summary"] = "wawo tela v0.4.27 RTX20xx/sm_75 backend is enabled for this Studio instance."
-    return result
-
-
 def _build_update_local_meta(cfg: dict[str, Any], doctor: dict[str, Any] | None = None) -> dict[str, Any]:
     root_dir = Path(app_attr("ROOT_DIR", ROOT_DIR))
     tela_exe = Path(app_attr("TELA_EXE", TELA_EXE))
@@ -184,7 +165,7 @@ def _build_update_local_meta(cfg: dict[str, Any], doctor: dict[str, Any] | None 
         if (cached and cached.get("update_available"))
         else best_tela
     )
-    tela_compat = _evaluate_tela_compatibility_for_backend(
+    tela_compat = evaluate_tela_compatibility(
         str(local_tela or ""),
         bool(tela_exists),
         min_tela_version=min_tela,
@@ -251,7 +232,7 @@ def _enrich_update_check_response(
         res["block_reason"] = ""
     res["pending_apply"] = get_update_paths(root_dir)["pending_file"].is_file()
     res["backups"] = list_backups(root_dir)
-    res["tela_compat"] = _evaluate_tela_compatibility_for_backend(
+    res["tela_compat"] = evaluate_tela_compatibility(
         local_tela,
         tela_exists,
         min_tela_version=min_tela,
@@ -677,6 +658,11 @@ def _worker_fix_ffmpeg(force_upgrade: bool = False) -> dict[str, Any]:
                 except OSError:
                     pass
 
+    if os_mod.name != "nt":
+        raise RuntimeError(
+            "Linux/macOS 请通过系统包管理器安装完整版 FFmpeg（含 ffmpeg 与 ffprobe），例如："
+            "sudo apt-get update && sudo apt-get install -y ffmpeg 或 sudo dnf install -y ffmpeg。"
+        )
     if tasks is not None:
         tasks.log("尝试调用 winget 兜底安装 FFmpeg ...")
     rc = tasks.run_cmd([
@@ -1603,6 +1589,26 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
                 raise HTTPException(status_code=400, detail=f"无法创建或访问模型目录 {mdir}：{exc}") from exc
         app_attr("set_persistent_env_models", set_persistent_env_models)(str(mdir))
         cfg["models_dir"] = str(mdir)
+    if req.tela_bin_dir is not None:
+        from studio.core.context import apply_tela_bin_dir as _apply_tbd, resolve_tela_executable as _res_texe
+        raw_tbd = req.tela_bin_dir.strip().strip('"')
+        if raw_tbd:
+            tp = Path(raw_tbd)
+            if tp.is_file() and tp.name.lower() in ("tela.exe", "tela"):
+                tp = tp.parent
+            if not tp.is_dir() or not _res_texe(bin_dir=tp).is_file():
+                raise HTTPException(status_code=400, detail=f"该目录中未找到 tela 内核可执行文件：{tp}")
+            cfg["tela_bin_dir"] = str(tp)
+        else:
+            cfg["tela_bin_dir"] = ""
+        app_attr("apply_tela_bin_dir", _apply_tbd)(cfg["tela_bin_dir"])
+        caps_cache = app_attr("_CLI_CAPS_CACHE", None)
+        if isinstance(caps_cache, dict):
+            caps_cache.clear()
+        doc_cache = app_attr("_DOCTOR_CACHE", None)
+        if isinstance(doc_cache, dict):
+            doc_cache.clear()
+        inv_caches()
     if req.gpu_device is not None:
         cfg["gpu_device"] = max(0, int(req.gpu_device))
         inv_caches()
@@ -1613,7 +1619,7 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["vram_policy"] = raw_pol
     if req.vram_budget_mode is not None:
         raw_bm = str(req.vram_budget_mode).strip().lower()
-        if raw_bm not in ("recommended", "low", "high", "custom"):
+        if raw_bm not in ("recommended", "low", "high", "custom", "unlimited"):
             raise HTTPException(status_code=400, detail="无效的显存预算档位 (vram_budget_mode)")
         cfg["vram_budget_mode"] = raw_bm
     if req.vram_budget_custom_gb is not None:
@@ -1691,6 +1697,16 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["preview_mode"] = _normalize_preview_mode(raw_pm)
     if req.gpu_limit is not None:
         cfg["gpu_limit"] = _normalize_gpu_limit(req.gpu_limit)
+    if req.video_codec is not None:
+        raw_vc = str(req.video_codec or "").strip().lower()
+        if raw_vc not in ("libx264", "auto", "h264_nvenc"):
+            raise HTTPException(status_code=400, detail="无效的视频编码器 (video_codec)")
+        cfg["video_codec"] = _normalize_video_codec(raw_vc)
+    if req.video_preset is not None:
+        raw_vp = str(req.video_preset or "").strip().lower()
+        if raw_vp and _normalize_video_preset(raw_vp) != raw_vp:
+            raise HTTPException(status_code=400, detail="无效的视频编码预设 (video_preset)")
+        cfg["video_preset"] = _normalize_video_preset(raw_vp)
     if req.comfyui_fallback is not None:
         cfg["comfyui_fallback"] = bool(req.comfyui_fallback)
         inv_caches()
@@ -1716,6 +1732,12 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["extra_models_dirs"] = norm_extra_dirs
     if req.user_ui_mode in ("beginner", "pro"):
         cfg["user_ui_mode"] = req.user_ui_mode
+    if req.llm_provider is not None:
+        cfg["llm_provider"] = "local_agent" if str(req.llm_provider).strip().lower() == "local_agent" else "api"
+    if req.llm_local_agent is not None:
+        cfg["llm_local_agent"] = str(req.llm_local_agent).strip().lower() or "auto"
+    if req.llm_local_agent_model is not None:
+        cfg["llm_local_agent_model"] = str(req.llm_local_agent_model).strip()
     if req.llm_api_base is not None:
         cfg["llm_api_base"] = req.llm_api_base.strip()
     if req.clear_llm_key:
@@ -1726,6 +1748,8 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         cfg["llm_model"] = req.llm_model.strip()
     if req.llm_auto_analyze is not None:
         cfg["llm_auto_analyze"] = bool(req.llm_auto_analyze)
+    if req.llm_auto_unload is not None:
+        cfg["llm_auto_unload"] = bool(req.llm_auto_unload)
     if req.auto_check_update is not None:
         cfg["auto_check_update"] = bool(req.auto_check_update)
     if req.update_mirror is not None:

@@ -77,6 +77,24 @@ REQUIRED_IN_ZIP = (
 
 EXCLUDED_DIRS = {"__pycache__", ".git", ".keys", ".pytest_cache", ".mypy_cache", "node_modules"}
 EXCLUDED_SUFFIXES = {".pyc", ".pyo", ".pyd", ".tmp", ".log", ".bak"}
+BUNDLED_FILES = (
+    "bin/tela.exe",
+    "bin/tela.dll",
+    "bin/qwen2-tokenizer/MANIFEST.json",
+    "bin/qwen2-tokenizer/merges.txt",
+    "bin/qwen2-tokenizer/tokenizer_config.json",
+    "bin/qwen2-tokenizer/vocab.json",
+    "assets/h3-act-scales.safetensors",
+    "assets/h3-image-act-scales.safetensors",
+    "assets/qwen3vl-act-scales.safetensors",
+    "assets/qwen2-tokenizer/MANIFEST.json",
+    "assets/qwen2-tokenizer/merges.txt",
+    "assets/qwen2-tokenizer/tokenizer_config.json",
+    "assets/qwen2-tokenizer/vocab.json",
+    "licenses/wawo-LICENSE-v0.5.26.txt",
+    "licenses/wawo-THIRD_PARTY_NOTICES-v0.5.26.txt",
+)
+BUNDLED_DIRS = ("presets",)
 
 
 def _read_app_const(root: Path, const_name: str, default: str = "") -> str:
@@ -120,6 +138,17 @@ def collect_release_files(root: Path) -> list[tuple[Path, str]]:
 
     for rel in DOC_FILES:
         _add(rel, required=False)
+
+    for rel in BUNDLED_FILES:
+        _add(rel, required=True)
+
+    for base_rel in BUNDLED_DIRS:
+        base = root / base_rel
+        if not base.is_dir():
+            raise FileNotFoundError(f"Missing bundled directory: {base_rel}")
+        for path in sorted(base.rglob("*")):
+            if path.is_file() and path.suffix.lower() not in EXCLUDED_SUFFIXES:
+                _add(path.relative_to(root).as_posix(), required=True)
 
     studio_dir = root / "studio"
     if not studio_dir.is_dir():
@@ -177,7 +206,7 @@ def build_zip(root: Path, output_path: Path | None = None) -> Path:
         names = zf.namelist()
         for name in names:
             if (
-                name.startswith(("bin/", "outputs/", ".git/", ".keys/"))
+                name.startswith(("outputs/", ".git/", ".keys/"))
                 or "__pycache__" in name
                 or name.lower().endswith((".zip", ".pyc", ".private.json"))
                 or name in (

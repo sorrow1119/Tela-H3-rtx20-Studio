@@ -26,7 +26,7 @@ RSA_PUBLIC_EXPONENT = 65537
 DER_SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
 
 # Populated and kept synchronized by tools/sign_integrity.py
-PUBLIC_MODULUS_N_HEX = "e3cce4219e29b29d7293c7bdfb83585bfe09391b9b56da0de6248ec838341f06bb7bb4da3233bb1b88a75609e453329a8a99132d9669a5c634335292aa7ecdd501c2c18759159da7a57132a48f02280acdef1f65be723fd8a06ec6e5594f5da8235f2e20fbbd8f1e3394ccb0d886ef34e10e26382fc46c39e58dd8365f550564ed0bece5a45024ab87da7c20e66fd5982c75cc3cc4dcf941b196cbb527149eb93069a913629533a9a6d6d78c8840575c9672d754c9cc89799f9fe3b0fc324d78e19ea7f4dc5b2371700fda4e0e590bf04293260abdda253d2c81b35c99b8f0f1445db4f2a1e707351dfa097074ac09ac7bd3abb420c85003db77dd2a7278a06f"
+PUBLIC_MODULUS_N_HEX = "d25348db18afc0d1c2af163c6d6985b97fcf4baab42d7c67ec67f8237837e2b1611a96ef0c15b9a1e26b75974250d44561be9026c7f7e538451c0f52b2cfc81c03ba5896a46f7bc8344c287c0dbf84a57249e9509b6a300090596bab5e24a66b059c87af24fbb68b46c9e2ff73f0f85d40dca40ef2d723de9645a55c137eec29325831aa21a739f5dccc1c0ad79ba4e4d8f4ab596b90cc861039e65ab0be876e4ae9ce8706863c8655e824b6db56e1ca67dd8db38656bd59a0666a8a67a683529c15549db7d89229e31059050402b1e97ed475a07848ad612ac7aa246d9ffed30feabded81076bb89ea48dd9d3731eae8ecddffcaa2641f95eb6da74ee09681d"
 
 TEXT_HASH_EXTENSIONS: frozenset[str] = frozenset({
     ".py",
@@ -37,6 +37,7 @@ TEXT_HASH_EXTENSIONS: frozenset[str] = frozenset({
     ".txt",
     ".bat",
     ".ps1",
+    ".sh",
     ".md",
 })
 
@@ -44,6 +45,7 @@ PROTECTED_RELATIVE_PATHS: tuple[str, ...] = (
     "run_tela.py",
     "启动Tela创作中台.bat",
     "studio/STUDIO_LICENSE.txt",
+    "studio/bootstrap.sh",
     "studio/core/integrity_guard.py",
     "studio/updater.py",
     "studio/static/assets/author_avatar.png",

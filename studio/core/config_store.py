@@ -25,6 +25,18 @@ BUILTIN_RECIPES: list[dict[str, Any]] = [
         "builtin": True,
         "badge": "首推",
         "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "recommended_vram_gb": 16,
+        "scene_tags": ["lightx2v", "8step", "fl2va"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "fl2va", "prefer_role": "fl2va", "checkpoint": "auto", "dit_quant": "auto"},
+            "sampling": {"preset": "lightx2v8", "sampler": "euler", "steps": 8, "cfg": 1.0, "shift": "6/3", "knots": "", "spark_mode": "on", "step_cache": "off"},
+            "loras": {"primary": "auto_lightx2v", "primary_strength": 1.0, "secondary": "", "secondary_strength": 0.8, "extra": []},
+            "upscale": {"latent": "off", "pixel": "off"},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "generate", "metadata_mode": "embed"},
+            "bonus": {},
+        },
         "desc": "上游官方主推 FL2VA 加速流：8 步 Euler + Shift 6/3 + Spark 全稀疏（CFG=1.0，免手工曲线），速度与动态稳定性最均衡。",
         "params": {
             "prefer_role": "fl2va",
@@ -56,6 +68,18 @@ BUILTIN_RECIPES: list[dict[str, Any]] = [
         "builtin": True,
         "badge": "AnyFlow2",
         "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "recommended_vram_gb": 12,
+        "scene_tags": ["anyflow2", "4step", "fast"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "standard", "prefer_role": "auto_submode", "checkpoint": "auto", "dit_quant": "auto"},
+            "sampling": {"preset": "anyflow4", "sampler": "euler", "steps": 4, "cfg": 1.0, "shift": "12/3", "knots": "", "spark_mode": "on", "step_cache": "off"},
+            "loras": {"primary": "auto_anyflow2", "primary_strength": 1.0, "secondary": "", "secondary_strength": 0.8, "extra": []},
+            "upscale": {"latent": "off", "pixel": "off"},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "generate", "metadata_mode": "embed"},
+            "bonus": {},
+        },
         "desc": "NVIDIA AnyFlow 2.0 4步连续时间轨 LoRA（Euler + 4/6/8步 + Shift 12/3 + CFG=1.0），自动匹配 Ref2VA/T2VA（INT8 零开销融合）。",
         "params": {
             "prefer_role": "auto_submode",
@@ -87,6 +111,18 @@ BUILTIN_RECIPES: list[dict[str, Any]] = [
         "builtin": True,
         "badge": "极速",
         "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "recommended_vram_gb": 12,
+        "scene_tags": ["pika", "6step", "lcm"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "standard", "prefer_role": "auto_submode", "checkpoint": "auto", "dit_quant": "auto"},
+            "sampling": {"preset": "pika6", "sampler": "lcm", "steps": 0, "cfg": 1.0, "shift": "", "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0", "spark_mode": "on", "step_cache": "off"},
+            "loras": {"primary": "auto_pika", "primary_strength": 1.0, "secondary": "", "secondary_strength": 0.8, "extra": []},
+            "upscale": {"latent": "off", "pixel": "off"},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "generate", "metadata_mode": "embed"},
+            "bonus": {},
+        },
         "desc": "6 步 LCM 蒸馏曲线（CFG=1.0，关 TeaCache），适合快速抽分镜构图、图生视频与 Ref2VA 多参极速预览。",
         "params": {
             "prefer_role": "auto_submode",
@@ -118,6 +154,18 @@ BUILTIN_RECIPES: list[dict[str, Any]] = [
         "builtin": True,
         "badge": "口碑",
         "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "recommended_vram_gb": 24,
+        "scene_tags": ["czx15", "15step", "cinema"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "fl2va", "prefer_role": "fl2va", "checkpoint": "auto", "dit_quant": "auto"},
+            "sampling": {"preset": "czx15", "sampler": "euler", "steps": 15, "cfg": 1.0, "shift": "", "knots": "1,0.99,0.975,0.95,0.915,0.87,0.81,0.735,0.645,0.545,0.435,0.325,0.22,0.13,0.055,0", "spark_mode": "on", "spark_tau": 1.3, "spark_warmup": 0.2, "spark_min_rows": 12288, "step_cache": "off"},
+            "loras": {"primary": "none", "primary_strength": 1.0, "secondary": "", "secondary_strength": 0.8, "extra": []},
+            "upscale": {"latent": "off", "pixel": "off"},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "generate", "metadata_mode": "embed"},
+            "bonus": {},
+        },
         "desc": "免 LoRA 原生 FL2VA 15 步渐进 Sigma 曲线 + Spark 保护，光影与镜头质感极强；推荐 0.5MP 或搭配 NVFP4 / 自动滑窗。",
         "params": {
             "prefer_role": "fl2va",
@@ -149,6 +197,18 @@ BUILTIN_RECIPES: list[dict[str, Any]] = [
         "builtin": True,
         "badge": "满血",
         "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "recommended_vram_gb": 24,
+        "scene_tags": ["native25", "teacache", "quality"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "fl2va", "prefer_role": "fl2va", "checkpoint": "auto", "dit_quant": "auto"},
+            "sampling": {"preset": "native25", "sampler": "euler", "steps": 25, "cfg": 1.0, "shift": "", "knots": "", "spark_mode": "on", "step_cache": "tea"},
+            "loras": {"primary": "none", "primary_strength": 1.0, "secondary": "", "secondary_strength": 0.8, "extra": []},
+            "upscale": {"latent": "off", "pixel": "off"},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "generate", "metadata_mode": "embed"},
+            "bonus": {},
+        },
         "desc": "不挂加速 LoRA 的原生 25 步 Euler + TeaCache，支持开启 CFG>1 与负向提示词（开 CFG 时需单次直出不切窗）。",
         "params": {
             "prefer_role": "fl2va",
@@ -180,6 +240,18 @@ BUILTIN_RECIPES: list[dict[str, Any]] = [
         "builtin": True,
         "badge": "4步",
         "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "recommended_vram_gb": 12,
+        "scene_tags": ["pih3", "dwd", "4step"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "fl2va", "prefer_role": "fl2va", "prefer_precision": "int8", "checkpoint": "auto", "dit_quant": "int8"},
+            "sampling": {"preset": "pih3_dwd", "sampler": "piflow", "steps": 4, "cfg": 1.0, "shift": "", "knots": "", "dwd_adapter": "auto_pih3", "spark_mode": "on", "step_cache": "off"},
+            "loras": {"primary": "none", "primary_strength": 1.0, "secondary": "", "secondary_strength": 0.8, "extra": []},
+            "upscale": {"latent": "off", "pixel": "off"},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "generate", "metadata_mode": "embed"},
+            "bonus": {},
+        },
         "desc": "FL2VA INT8 + pi-H3 1.5 4步 DWD + piflow，绕过 3D Video VAE 直接出片（需单次直出、禁挂其它 LoRA、仅支持 INT8 底座）。",
         "params": {
             "prefer_role": "fl2va",
@@ -200,6 +272,102 @@ BUILTIN_RECIPES: list[dict[str, Any]] = [
             "step_cache_thresh": 0.15,
             "window_mode": "off",
             "aspect": "16:9",
+            "mp": "0.98",
+            "seconds": 5,
+        },
+    },
+    {
+        "id": "builtin_reframe_outpaint",
+        "name": "ReFrame 6步 AI 扩画幅 (16:9⇄9:16)",
+        "short_name": "ReFrame 扩画幅",
+        "short_sub": "16:9⇄9:16 6步补边",
+        "builtin": True,
+        "badge": "扩画幅",
+        "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "category": "modes",
+        "recommended_vram_gb": 16,
+        "required_models": ["lora_reframe_h3_v1", "lora_pika_ref2va_6step"],
+        "scene_tags": ["reframe", "outpaint", "6step", "ref2va"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "inpaint", "reframe_mode": "outpaint", "prefer_role": "ref2va", "checkpoint": "auto", "dit_quant": "auto", "aspect": "16:9", "mp": "0.98", "seconds": 5},
+            "sampling": {"preset": "custom", "sampler": "res_multistep", "steps": 0, "cfg": 1.0, "shift": "", "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0", "spark_mode": "on", "step_cache": "off", "window_mode": "off"},
+            "loras": {"primary": "ReFrameVideo-H3-LoRA-v1.safetensors", "primary_strength": 1.0, "secondary": "pika_h3_flex_ref2va_v1_bf16.safetensors", "secondary_strength": 1.0, "extra": []},
+            "upscale": {"latent": "off", "pixel": "relayvsr", "pixel_enabled": False},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "forced", "metadata_mode": "embed"},
+            "bonus": {"inpaint": True},
+        },
+        "desc": "原生 FFmpeg + tela 6步 AI 视频扩画幅（16:9⇄9:16/1:1/21:9/4:3/3:4），无损保留原音轨；真人写实/稳机位慢推摇效果最佳。",
+        "params": {
+            "prefer_role": "ref2va",
+            "video_submode": "inpaint",
+            "reframe_mode": "outpaint",
+            "lora": "ReFrameVideo-H3-LoRA-v1.safetensors",
+            "lora_strength": 1.0,
+            "lora2": "pika_h3_flex_ref2va_v1_bf16.safetensors",
+            "lora2_strength": 1.0,
+            "lora_mode": "branch",
+            "sampler": "res_multistep",
+            "steps": 0,
+            "cfg": 1.0,
+            "shift": "",
+            "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+            "denoise": 1.0,
+            "diff_diffusion": "off",
+            "spark_mode": "on",
+            "step_cache": "off",
+            "window_mode": "off",
+            "audio_mode": "forced",
+            "aspect": "16:9",
+            "mp": "0.98",
+            "seconds": 5,
+        },
+    },
+    {
+        "id": "builtin_reframe_erase",
+        "name": "ReFrame 6步 局部涂抹救片 (去杂物)",
+        "short_name": "ReFrame 去杂物",
+        "short_sub": "框选/涂抹去穿帮",
+        "builtin": True,
+        "badge": "救片",
+        "source": "builtin",
+        "schema_version": 2,
+        "target_task": "video",
+        "category": "modes",
+        "recommended_vram_gb": 16,
+        "required_models": ["lora_reframe_h3_v1", "lora_pika_ref2va_6step"],
+        "scene_tags": ["reframe", "erase", "inpaint", "6step", "ref2va"],
+        "slots": {
+            "base": {"target_task": "video", "submode": "inpaint", "reframe_mode": "erase", "prefer_role": "ref2va", "checkpoint": "auto", "dit_quant": "auto", "aspect": "auto", "mp": "0.98", "seconds": 5},
+            "sampling": {"preset": "custom", "sampler": "res_multistep", "steps": 0, "cfg": 1.0, "shift": "", "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0", "spark_mode": "on", "step_cache": "off", "window_mode": "off"},
+            "loras": {"primary": "ReFrameVideo-H3-LoRA-v1.safetensors", "primary_strength": 1.0, "secondary": "pika_h3_flex_ref2va_v1_bf16.safetensors", "secondary_strength": 1.0, "extra": []},
+            "upscale": {"latent": "off", "pixel": "relayvsr", "pixel_enabled": False},
+            "hardware": {"vram_policy": "auto", "refiner_residency": "auto", "video_codec": "auto", "audio_mode": "forced", "metadata_mode": "embed"},
+            "bonus": {"inpaint": True},
+        },
+        "desc": "框选/涂抹穿帮杂物并自动矩形块化，配合 24px 缓冲带与无损遮罩干净救片；真人写实/稳机位效果最佳。",
+        "params": {
+            "prefer_role": "ref2va",
+            "video_submode": "inpaint",
+            "reframe_mode": "erase",
+            "lora": "ReFrameVideo-H3-LoRA-v1.safetensors",
+            "lora_strength": 1.0,
+            "lora2": "pika_h3_flex_ref2va_v1_bf16.safetensors",
+            "lora2_strength": 1.0,
+            "lora_mode": "branch",
+            "sampler": "res_multistep",
+            "steps": 0,
+            "cfg": 1.0,
+            "shift": "",
+            "knots": "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0",
+            "denoise": 1.0,
+            "diff_diffusion": "off",
+            "spark_mode": "on",
+            "step_cache": "off",
+            "window_mode": "off",
+            "audio_mode": "forced",
+            "aspect": "auto",
             "mp": "0.98",
             "seconds": 5,
         },
@@ -231,7 +399,7 @@ def _normalize_vram_policy(raw: Any) -> str:
 
 def _normalize_vram_budget_mode(raw: Any) -> str:
     val = str(raw or "recommended").strip().lower()
-    return val if val in ("recommended", "low", "high", "custom") else "recommended"
+    return val if val in ("recommended", "low", "high", "custom", "unlimited") else "recommended"
 
 
 def _normalize_ram_budget_mode(raw: Any) -> str:
@@ -309,15 +477,49 @@ def _normalize_gpu_limit(raw: Any) -> int:
     return max(10, min(100, val))
 
 
+_VALID_VIDEO_CODECS: tuple[str, ...] = ("libx264", "auto", "h264_nvenc")
+_VALID_VIDEO_PRESETS: tuple[str, ...] = (
+    "",
+    "p1",
+    "p2",
+    "p3",
+    "p4",
+    "p5",
+    "p6",
+    "p7",
+    "ultrafast",
+    "superfast",
+    "veryfast",
+    "faster",
+    "fast",
+    "medium",
+    "slow",
+    "slower",
+    "veryslow",
+    "placebo",
+)
+
+
+def _normalize_video_codec(raw: Any) -> str:
+    val = str(raw or "libx264").strip().lower()
+    return val if val in _VALID_VIDEO_CODECS else "libx264"
+
+
+def _normalize_video_preset(raw: Any) -> str:
+    val = str(raw or "").strip().lower()
+    return val if val in _VALID_VIDEO_PRESETS else ""
+
+
 DEFAULT_CONFIG: dict[str, Any] = {
     "onboarding_done": False,
     "user_mode": "",
     "user_ui_mode": "beginner",  # beginner | pro
     "models_dir": "",
+    "tela_bin_dir": "",
     "extra_models_dirs": [],
     "gpu_device": 0,
     "vram_policy": "auto",  # auto | quality | speed | low_vram
-    "vram_budget_mode": "recommended",  # recommended | low | high | custom
+    "vram_budget_mode": "recommended",  # recommended | low | high | custom | unlimited
     "vram_budget_custom_gb": 0.0,
     "ram_budget_mode": "auto",  # auto | custom
     "ram_budget_custom_gb": 0.0,
@@ -326,11 +528,17 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "text_int4": False,  # Legacy compat synced with text_quant == "int4"
     "preview_mode": "auto",  # auto | taeh3_12 | taeh3_24 | linear | off
     "gpu_limit": 0,  # 0=off, or 10..100 for --gpu-limit <N>%
+    "video_codec": "libx264",  # libx264 | auto | h264_nvenc
+    "video_preset": "",  # "" | p1..p7 | ultrafast..placebo
     "comfyui_fallback": True,  # Read-only $COMFYUI_MODELS fallback discovery
+    "llm_provider": "api",  # api | local_agent
+    "llm_local_agent": "auto",  # auto | antigravity | zcode | workbuddy | doubao | dsh | gemini | qwen | opencode | ollama | lmstudio | claude | codex | openclaw
+    "llm_local_agent_model": "",
     "llm_api_base": "",
     "llm_api_key": "",
     "llm_model": "deepseek-chat",
     "llm_auto_analyze": True,
+    "llm_auto_unload": False,
     "auto_check_update": True,
     "update_mirror": "",
     "model_download_source": "auto",  # auto | hf_mirror | huggingface | modelscope
@@ -376,11 +584,17 @@ def load_config() -> dict[str, Any]:
     cfg["ram_budget_mode"] = _normalize_ram_budget_mode(cfg.get("ram_budget_mode"))
     cfg["ram_budget_custom_gb"] = max(0.0, round(_safe_float(cfg.get("ram_budget_custom_gb"), 0.0), 1))
     cfg["spill_dir"] = str(cfg.get("spill_dir") or "").strip()
+    cfg["tela_bin_dir"] = str(cfg.get("tela_bin_dir") or "").strip().strip('"')
     cfg["text_quant"] = app_attr("_normalize_text_quant", _normalize_text_quant)(str(cfg.get("text_quant") or "auto"))
     cfg["text_int4"] = cfg["text_quant"] == "int4"
     cfg["preview_mode"] = app_attr("_normalize_preview_mode", _normalize_preview_mode)(cfg.get("preview_mode"))
     cfg["gpu_limit"] = app_attr("_normalize_gpu_limit", _normalize_gpu_limit)(cfg.get("gpu_limit"))
+    cfg["video_codec"] = app_attr("_normalize_video_codec", _normalize_video_codec)(cfg.get("video_codec"))
+    cfg["video_preset"] = app_attr("_normalize_video_preset", _normalize_video_preset)(cfg.get("video_preset"))
     cfg["comfyui_fallback"] = bool(cfg.get("comfyui_fallback", True))
+    cfg["llm_provider"] = "local_agent" if str(cfg.get("llm_provider") or "").strip().lower() == "local_agent" else "api"
+    cfg["llm_local_agent"] = str(cfg.get("llm_local_agent") or "auto").strip().lower() or "auto"
+    cfg["llm_local_agent_model"] = str(cfg.get("llm_local_agent_model") or "").strip()
     cfg["extra_models_dirs"] = app_attr("_normalize_extra_models_dirs", _normalize_extra_models_dirs)(
         cfg.get("extra_models_dirs"), str(cfg.get("models_dir") or "")
     )
@@ -413,54 +627,7 @@ def _tela_runtime_env(cfg: dict[str, Any]) -> dict[str, str]:
         env["TELA_MODELS"] = short_fn(models_dir_env) or models_dir_env
     if not bool(cfg.get("comfyui_fallback", True)):
         env["COMFYUI_MODELS"] = "off"
-    else:
-        extra = cfg.get("extra_models_dirs") if isinstance(cfg, dict) else []
-        if isinstance(extra, list):
-            for item in extra:
-                shared = str(item or "").strip().strip('"')
-                if shared and Path(shared).is_dir():
-                    env["COMFYUI_MODELS"] = shared
-                    break
     return env
-
-
-def ensure_legacy_wawo_model_links(cfg: dict[str, Any]) -> list[str]:
-    """Expose shared VAE files to wawo v0.4.27 without deleting or copying weights."""
-    if not isinstance(cfg, dict) or str(cfg.get("models_dir") or "").strip() == "":
-        return []
-    primary = Path(str(cfg.get("models_dir") or "").strip().strip('"'))
-    if not primary.is_dir():
-        return []
-    extras = cfg.get("extra_models_dirs")
-    if not isinstance(extras, list):
-        return []
-    target_dir = primary / "vae"
-    target_dir.mkdir(parents=True, exist_ok=True)
-    required = (
-        "minimax_h3_video_vae_int8_convrot.safetensors",
-        "minimax_h3_audio_vae_fp32.safetensors",
-    )
-    linked: list[str] = []
-    for raw_root in extras:
-        raw = str(raw_root or "").strip().strip('"')
-        if not raw:
-            continue
-        source_dir = _resolve_comfy_models_dir(raw) / "vae"
-        if not source_dir.is_dir():
-            continue
-        for name in required:
-            src = source_dir / name
-            dst = target_dir / name
-            if not src.is_file() or dst.exists():
-                continue
-            try:
-                os.link(str(src), str(dst))
-                linked.append(str(dst))
-            except OSError:
-                continue
-        if linked:
-            break
-    return linked
 
 
 def _norm_model_dir_key(raw: str) -> str:
@@ -522,6 +689,13 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
 
 def save_config(cfg: dict[str, Any]) -> None:
     cfg_file = app_attr("CONFIG_FILE", DEFAULT_CONTEXT.CONFIG_FILE)
+    if isinstance(cfg, dict):
+        if "vram_budget_mode" in cfg:
+            cfg["vram_budget_mode"] = _normalize_vram_budget_mode(cfg.get("vram_budget_mode"))
+        if "video_codec" in cfg:
+            cfg["video_codec"] = _normalize_video_codec(cfg.get("video_codec"))
+        if "video_preset" in cfg:
+            cfg["video_preset"] = _normalize_video_preset(cfg.get("video_preset"))
     app_attr("_atomic_write_json", _atomic_write_json)(cfg_file, cfg)
 
 
@@ -681,7 +855,6 @@ __all__ = [
     "_VALID_PROMPT_KINDS",
     "_atomic_write_json",
     "_fallback_model_roots",
-    "ensure_legacy_wawo_model_links",
     "_norm_model_dir_key",
     "_normalize_extra_models_dirs",
     "_normalize_gpu_limit",
@@ -689,6 +862,8 @@ __all__ = [
     "_normalize_preview_mode",
     "_normalize_ram_budget_mode",
     "_normalize_text_quant",
+    "_normalize_video_codec",
+    "_normalize_video_preset",
     "_normalize_vram_budget_mode",
     "_normalize_vram_policy",
     "_prompt_short_title",

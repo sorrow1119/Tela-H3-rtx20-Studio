@@ -1,22 +1,23 @@
-# Tela Studio v0.5.3
+# Tela Studio v0.5.8
 ## RTX 20xx / sm_75 适配分支
 
-本仓库是 [panxxpan/Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio) 的 RTX 20 系（`sm_75`）适配分支，由 [sorrow1119](https://github.com/sorrow1119) 维护。引擎使用 [wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75) `v0.4.27`，面向 Windows 10/11 与 RTX 20 系 Turing 显卡；RTX 2060 Super 8GB 已实测。
+本仓库是 [panxxpan/Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio) 的 RTX 20 系（`sm_75`）适配分支，由 [sorrow1119](https://github.com/sorrow1119) 维护。引擎使用 [wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75) `v0.5.26`，面向 Windows 10/11 与 RTX 20 系 Turing 显卡；RTX 2060 Super 8GB 已实测。
 
 与原版的后端差异：
 
-- 放宽引擎版本与显卡架构拦截，允许 wawo `v0.4.27` 与 `sm_75` 通过自检。
-- 为 wawo 选择 `INT8 ConvRot` 文字编码器，并将官方 INT4 文字编码器标记为不兼容。
+- 放宽引擎版本与显卡架构拦截，允许 wawo `v0.5.26` 与 `sm_75` 通过自检。
+- 以 `INT8 ConvRot` 文字编码器为源，先用 `tela quantize --format int4` 导出本地 INT4 文本编码器，运行时固定使用 `--quant text=int4`。
 - 识别并复用共享 ComfyUI 模型目录中的视频 VAE 与音频 VAE。
 - wawo 不会自动查找 tokenizer，生成命令会在检测到文件后自动加入 `--tokenizer` 绝对路径。
-- 过滤 wawo `v0.4.27` 不支持的新版本参数，同时保留 wawo 已支持的窗口参数。
+- 过滤 wawo `v0.5.26` 不支持的新版本参数，同时保留 wawo 已支持的窗口参数。
 - 固定保留 6GB 显存预算、`text=int4` 与一键防爆参数。
+- 修复 Pika Flex LoRA 旧保存状态迁移与持久化，并继续隐藏无限画布入口。
 
 原作者署名、启动提示、防骗声明、许可证要求与完整性校验模块均保留不动。请以仓库内原有 `LICENSE`、`studio/core/integrity_guard.py` 和启动流程为准。
 
 ### 运行前置条件（Windows 10/11）
 
-本 Release 已包含 wawo `v0.4.27` 引擎；不要再下载或覆盖官方 `sfumato-ai/tela` 引擎。安装下列运行前置条件后，再启动 Studio：
+本 Release 已包含 wawo `v0.5.26` 引擎；不要再下载或覆盖官方 `sfumato-ai/tela` 引擎。安装下列运行前置条件后，再启动 Studio：
 
 - **CUDA 12.x 运行时（本包按 CUDA 12.8 构建）**：安装 [NVIDIA CUDA Toolkit 12.8 Windows x86_64 安装程序](https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_571.96_windows.exe)，也可先查看 [CUDA 12.8 下载页](https://developer.nvidia.com/cuda-12-8-0-download-archive)。缺少或版本不匹配时，常见表现是 Windows 提示找不到 `cudart64_12.dll` / `cublasLt64_12.dll`，或 `tela doctor` 在 CUDA 初始化、kernel image 加载阶段失败。
 - **Microsoft Visual C++ 2022 x64 运行库**：从 [Microsoft 官方说明页](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) 下载并安装 [VC_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe)。缺少时常见表现是找不到 `VCRUNTIME140_1.dll` / `MSVCP140.dll`，或 `tela.exe` 启动时报应用程序无法正常启动（常见代码 `0xc000007b`）。
@@ -24,7 +25,7 @@
 
 ## RTX 20xx 安装与模型
 
-1. 从本仓库的 [Releases](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases) 下载 `v0.5.3-rtx20.1` 发布包并解压到不含中文或空格的目录。
+1. 从本仓库的 [Releases](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases) 下载 `v0.5.8-rtx20.1` 发布包并解压到不含中文或空格的目录。
 2. 运行 `启动Tela创作中台.bat`，首次启动按提示完成 Python 依赖初始化。
 3. 将模型放入以下相对目录；模型权重不随发布包提供，需要自行从 Hugging Face 下载：
 
@@ -37,21 +38,29 @@
 | 音频 VAE | `minimax_h3_audio_vae_fp32.safetensors` | `models\vae` | [Comfy-Org/MiniMax-H3](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/main/vae/minimax_h3_audio_vae_fp32.safetensors) |
 | 生图 VAE | `ostris_h3_image_vae_fp16.safetensors` | `models\vae` | [ostris/ostris_h3_image_vae](https://huggingface.co/ostris/ostris_h3_image_vae/blob/main/ostris_h3_image_vae_fp16.safetensors) |
 
+
+**INT4 文本编码器准备**：发布包不包含模型权重。先把现有 `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` 放入 `models\text_encoders`，再在发布包根目录执行：
+
+```powershell
+bin\tela.exe quantize --in models\text_encoders\qwen3vl_32b_minimax_h3_int8_convrot.safetensors -o models\text_encoders\qwen3vl_32b_minimax_h3_int4.safetensors --format int4
+```
+
+Studio 生成命令会保留 `--quant text=int4`；INT8 源文件和导出的 INT4 文件均由用户自行管理，不提交到仓库或 Release 包。
 推荐固定使用 **Pika Flex 6 步极速**，不要使用自动推荐档。RTX 2060 Super 8GB 实测 `832x480`、`10 秒`视频约需 `7 分 30 秒`；实际耗时会随驱动、后台程序、输入素材和显存状态变化。
 
-引擎来源：[wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75)，版本 `v0.4.27`。该适配仅覆盖 RTX 20 系 Turing / `sm_75`；其他架构不属于本分支适配范围，请使用与自身硬件匹配的其他发行版。
+引擎来源：[wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75)，版本 `v0.5.26`。该适配仅覆盖 RTX 20 系 Turing / `sm_75`；其他架构不属于本分支适配范围，请使用与自身硬件匹配的其他发行版。
 
 [![Language: English | 简体中文 | 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#language-support--多语言支持)
-[![Release: v0.5.3-rtx20.1](https://img.shields.io/badge/Release-v0.5.3--rtx20.1-2563EB)](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases/tag/v0.5.3-rtx20.1)
-[![Engine: wawo tela v0.4.27 / sm_75](https://img.shields.io/badge/Engine-wawo%20tela%20v0.4.27%20%2F%20sm__75-10B981)](https://github.com/wawo-123/tela-rtx20xx-sm75)
+[![Release: v0.5.8-rtx20.1](https://img.shields.io/badge/Release-v0.5.8--rtx20.1-2563EB)](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases/tag/v0.5.8-rtx20.1)
+[![Engine: wawo tela v0.5.26 / sm_75](https://img.shields.io/badge/Engine-wawo%20tela%20v0.5.26%20%2F%20sm__75-10B981)](https://github.com/wawo-123/tela-rtx20xx-sm75)
 
 **English** | [简体中文](./README.zh-CN.md) | [Changelog](./CHANGELOG.md)
 
-Tela Studio is an unofficial local web workbench derived from [panxxpan/Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio). This RTX 20xx branch ships the [wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75) `v0.4.27` engine for NVIDIA Turing `sm_75` GPUs, while retaining the original Studio workspaces, attribution, startup notices, integrity checks, and license requirements.
+Tela Studio is an unofficial local web workbench derived from [panxxpan/Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio). This RTX 20xx branch ships the [wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75) `v0.5.26` engine for NVIDIA Turing `sm_75` GPUs, while retaining the original Studio workspaces, attribution, startup notices, integrity checks, and license requirements.
 
 ![Tela Studio v0.4.3 Main Interface](./docs/screenshots/tela-studio-main.png)
 
-> This branch release contains the Studio interface and the wawo `v0.4.27` engine (`bin/`, `assets/`, and `presets/`). Model weights and the external CUDA 12.x, Visual C++ x64, FFmpeg, and ffprobe prerequisites are not bundled; install the prerequisites below and download models separately. This project is independent and not affiliated with Sfumato AI.
+> This branch release contains the Studio interface and the wawo `v0.5.26` engine (`bin/`, `assets/`, and `presets/`). Model weights and the external CUDA 12.x, Visual C++ x64, FFmpeg, and ffprobe prerequisites are not bundled; install the prerequisites below and download models separately. This project is independent and not affiliated with Sfumato AI.
 
 ---
 
@@ -64,7 +73,7 @@ Tela Studio is an unofficial local web workbench derived from [panxxpan/Tela-H3-
 - Switching languages affects presentation only — model identifiers, user prompts, CLI flags, and generation payloads stay 100% identical.
 - See the [localization guide](./docs/I18N.md) for the i18n architecture, `tools/audit_i18n.py` maintenance workflow, and adding new languages.
 
-## What's New in v0.5.3
+## What's New in v0.5.8
 
 - **Prompt `@` Autocomplete Overhaul & Lightbox Layering**:
   - Fixed active-focus `<Picture N>` insertion failures, elevated `.ref-pop` (`z-index: 115`) and lightbox (`z-index: 125`) stacking, added `@` completion to the Expand Prompt modal and Storyboard shot cards, and added full-width `＠` trigger support plus `inpaint` / `extend` / `dub` / Swap context labels.
@@ -118,11 +127,11 @@ Tela Studio is an unofficial local web workbench derived from [panxxpan/Tela-H3-
 - **Disk Space**: 40 GB+ free space for models. Existing ComfyUI models can be reused read-only via zero-space discovery in **Settings** / **Models**.
 - **System Memory**: On machines with 32 GB RAM or less, set a 45–65 GB Windows page file on SSD. Tela Studio reads real available commit memory and VRAM for live OOM protection.
 - **Python**: Python 3.9+ (portable Python 3.12 is downloaded automatically on first launch if missing).
-- **Engine**: The `v0.5.3-rtx20.1` Release package already includes wawo `tela-rtx20xx-sm75` `v0.4.27` under `bin/`, together with its `assets/`, `presets/`, and tokenizer files. Do not copy Studio into another Tela directory and do not replace the bundled engine with an official build.
+- **Engine**: The `v0.5.8-rtx20.1` Release package already includes wawo `tela-rtx20xx-sm75` `v0.5.26` under `bin/`, together with its `assets/`, `presets/`, and tokenizer files. Do not copy Studio into another Tela directory and do not replace the bundled engine with an official build.
 
 ## Installation
 
-1. Download `Tela-H3-Studio-v0.5.3-rtx20.1-win64-rtx20-sm75.zip` from this fork's [Release](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases/tag/v0.5.3-rtx20.1) and extract it to a path without Chinese characters or spaces.
+1. Download `Tela-H3-Studio-v0.5.8-rtx20.1-win64-rtx20-sm75.zip` from this fork's [Release](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases/tag/v0.5.8-rtx20.1) and extract it to a path without Chinese characters or spaces.
 2. Install the CUDA 12.x runtime and Visual C++ 2022 x64 Redistributable, install FFmpeg, and add the directory containing `ffmpeg.exe` and `ffprobe.exe` to `PATH` as described above. Open a new terminal and verify `ffmpeg -version` and `ffprobe -version` both work.
 3. The Release package already contains the wawo engine, `bin/qwen2-tokenizer`, `assets/`, and `presets/`. Do **not** download the official Tela engine and do **not** copy `studio/` into an official Tela directory.
 4. Double-click `启动Tela创作中台.bat`. Keep the background console window open while using the workbench.

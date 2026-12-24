@@ -9,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import time
 from typing import Any
+from urllib.parse import quote, unquote
 import uuid
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 
 from studio.compilers.media_grid import validate_knots_csv
@@ -41,6 +43,8 @@ from studio.schemas import (
     GalleryStarReq,
     PreviewCmdReq,
     PromptItemReq,
+    RevealFileReq,
+    SaveAsMediaReq,
     SaveRecipeReq,
     StorageDedupReq,
 )
@@ -266,14 +270,35 @@ def api_save_recipe(req: SaveRecipeReq) -> dict[str, Any]:
     rid = req.id.strip() or f"custom_{int(time.time() * 1000)}"
     if any(b["id"] == rid for b in BUILTIN_RECIPES):
         rid = f"custom_{int(time.time() * 1000)}"
+    target_task = str(req.target_task or "video").strip().lower()
+    if target_task not in ("video", "image", "swap"):
+        target_task = "video"
+    try:
+        rec_vram = int(req.recommended_vram_gb or 12)
+    except (TypeError, ValueError):
+        rec_vram = 12
+    rec_vram = max(8, min(32, rec_vram))
+    scene_tags = [str(t).strip()[:24] for t in (req.scene_tags or []) if str(t).strip()][:8]
+    slots_payload = req.slots if isinstance(req.slots, dict) else {}
+    author = str(req.author or "").strip()[:36]
+    origin = str(req.origin or req.source or "custom").strip()[:24]
+    required_models = [str(m).strip()[:120] for m in (req.required_models or []) if str(m).strip()][:16]
     entry = {
         "id": rid,
         "name": name,
         "builtin": False,
         "badge": req.badge.strip() or "已保存配方",
         "source": req.source or "custom",
+        "author": author,
+        "origin": origin,
+        "required_models": required_models,
         "desc": req.desc.strip() or "用户自定义/工作流导入采样配方",
         "saved_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "schema_version": 2 if int(req.schema_version or 2) >= 2 else 1,
+        "target_task": target_task,
+        "recommended_vram_gb": rec_vram,
+        "scene_tags": scene_tags,
+        "slots": slots_payload,
         "params": req.params,
     }
     user_list = [r for r in user_list if r.get("id") != rid]
@@ -348,13 +373,215 @@ def api_gallery_delete(req: DeleteGalleryReq) -> dict[str, Any]:
     return delete_gallery_item(req)
 
 
+def _resolve_output_media_file(kind: str = "", rel: str = "", url: str = "") -> Path:
+    """Securely resolves a gallery/stage/history media item strictly inside OUTPUT_DIR."""
+    out_dir = Path(app_attr("OUTPUT_DIR", OUTPUT_DIR)).resolve()
+    raw_rel = unquote((rel or "").strip()).replace("\\", "/").lstrip("/")
+    raw_url = unquote((url or "").strip().split("?", 1)[0].split("#", 1)[0])
+    folder_map = {
+        "image": "images",
+        "images": "images",
+        "video": "videos",
+        "videos": "videos",
+        "swap": "swaps",
+        "swaps": "swaps",
+        "upscale": "upscales",
+        "upscales": "upscales",
+        "upload": "uploads",
+        "uploads": "uploads",
+    }
+    cand_rel = ""
+    if raw_url.startswith("/outputs/"):
+        cand_rel = raw_url[len("/outputs/"):].lstrip("/")
+    elif raw_rel:
+        k = folder_map.get((kind or "").strip().lower(), "")
+        if k and not raw_rel.startswith(f"{k}/"):
+            cand_rel = f"{k}/{raw_rel}"
+        else:
+            cand_rel = raw_rel
+    if not cand_rel:
+        raise HTTPException(status_code=400, detail="缺少有效的文件路径参数")
+    parts = [p for p in cand_rel.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise HTTPException(status_code=400, detail="非法的文件路径")
+    target = (out_dir / Path(*parts)).resolve()
+    try:
+        target.relative_to(out_dir)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="不允许访问输出目录以外的文件") from exc
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"找不到成片文件：{target.name}")
+    return target
+
+
+def _pick_native_save_path(default_name: str, ext_clean: str, lang: str) -> tuple[bool, str]:
+    """Opens native OS SaveFileDialog. Returns (dialog_available, selected_path)."""
+    os_mod = app_attr("os", os)
+    sub_mod = app_attr("subprocess", subprocess)
+    shutil_mod = app_attr("shutil", shutil)
+    from studio.i18n import message
+    title_raw = message("另存为", lang)
+    safe_name = Path((default_name or "export").strip() or "export").name
+    if ext_clean and "." not in safe_name:
+        safe_name = f"{safe_name}.{ext_clean}"
+
+    if os_mod.name == "nt":
+        title_ps = title_raw.replace("'", "''")
+        name_ps = safe_name.replace("'", "''")
+        filter_ps = f"{ext_clean.upper()} (*.{ext_clean})|*.{ext_clean}|All files (*.*)|*.*" if ext_clean else "All files (*.*)|*.*"
+        ps_script = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -AssemblyName System.Windows.Forms; "
+            "$f = New-Object System.Windows.Forms.SaveFileDialog; "
+            f"$f.Title = '{title_ps}'; "
+            f"$f.FileName = '{name_ps}'; "
+            f"$f.Filter = '{filter_ps}'; "
+            f"$f.DefaultExt = '{ext_clean}'; "
+            "$f.AddExtension = $true; "
+            "$f.OverwritePrompt = $true; "
+            "if ($f.ShowDialog() -eq 'OK') { [Console]::Out.Write($f.FileName) }"
+        )
+        try:
+            proc = sub_mod.run(
+                ["powershell", "-NoProfile", "-Sta", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+            )
+            if proc.returncode != 0:
+                return False, ""
+            return True, (proc.stdout or "").strip()
+        except Exception:
+            return False, ""
+
+    osascript = shutil_mod.which("osascript")
+    if osascript:
+        escaped_name = safe_name.replace('"', '\\"')
+        escaped_title = title_raw.replace('"', '\\"')
+        osa = f'POSIX path of (choose file name with prompt "{escaped_title}" default name "{escaped_name}")'
+        try:
+            proc = sub_mod.run(
+                [osascript, "-e", osa],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+            )
+            if proc.returncode != 0:
+                if "cancel" in (proc.stderr or "").lower():
+                    return True, ""
+                return False, ""
+            return True, (proc.stdout or "").strip()
+        except Exception:
+            return False, ""
+
+    default_posix = str(Path.home() / safe_name)
+    for tool_name, args_tail in (
+        ("zenity", ["--file-selection", "--save", "--confirm-overwrite", f"--filename={safe_name}", f"--title={title_raw}"]),
+        ("kdialog", ["--getsavefilename", default_posix, "--title", title_raw]),
+        ("yad", ["--file", "--save", "--confirm-overwrite", f"--filename={safe_name}", f"--title={title_raw}"]),
+    ):
+        exe = shutil_mod.which(tool_name)
+        if not exe:
+            continue
+        try:
+            proc = sub_mod.run(
+                [exe, *args_tail],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+            )
+            return True, (proc.stdout or "").strip() if proc.returncode == 0 else ""
+        except Exception:
+            continue
+    return False, ""
+
+
+@router.get("/api/media/download")
+def api_media_download(kind: str = "", rel: str = "", url: str = "") -> FileResponse:
+    src = _resolve_output_media_file(kind=kind, rel=rel, url=url)
+    return FileResponse(str(src), filename=src.name, content_disposition_type="attachment")
+
+
+@router.post("/api/media/save-as")
+def api_media_save_as(req: SaveAsMediaReq, request: Request) -> dict[str, Any]:
+    from studio.i18n import request_language
+    src = _resolve_output_media_file(kind=req.kind, rel=req.rel, url=req.url)
+    ext_clean = src.suffix.lstrip(".").lower()
+    default_name = Path((req.default_name or src.name).strip() or src.name).name
+    if ext_clean and "." not in default_name:
+        default_name = f"{default_name}.{ext_clean}"
+    lang = request_language(request.headers.get("accept-language", ""))
+    client_host = (request.client.host if request.client else "").strip().lower()
+    qs = f"kind={quote(req.kind)}&rel={quote(req.rel)}&url={quote(req.url)}"
+    if client_host not in ("", "127.0.0.1", "::1", "localhost", "testclient"):
+        return {
+            "ok": False,
+            "fallback_download": True,
+            "download_url": f"/api/media/download?{qs}",
+            "name": src.name,
+        }
+    dialog_ok, dest_raw = _pick_native_save_path(default_name, ext_clean, lang)
+    if not dialog_ok:
+        return {
+            "ok": False,
+            "fallback_download": True,
+            "download_url": f"/api/media/download?{qs}",
+            "name": src.name,
+        }
+    if not dest_raw:
+        return {"ok": True, "canceled": True, "path": "", "name": src.name}
+    dest = Path(dest_raw)
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.resolve() != src.resolve():
+            shutil.copy2(src, dest)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"保存文件失败：{exc}") from exc
+    return {"ok": True, "canceled": False, "path": str(dest), "name": dest.name}
+
+
+@router.post("/api/media/reveal")
+def api_media_reveal(req: RevealFileReq) -> dict[str, Any]:
+    os_mod = app_attr("os", os)
+    sub_mod = app_attr("subprocess", subprocess)
+    shutil_mod = app_attr("shutil", shutil)
+    src = _resolve_output_media_file(kind=req.kind, rel=req.rel, url=req.url)
+    if os_mod.name == "nt":
+        sub_mod.Popen(["explorer", f"/select,{src}"])
+    elif shutil_mod.which("open"):
+        sub_mod.Popen(["open", "-R", str(src)], start_new_session=True)
+    else:
+        opener = shutil_mod.which("xdg-open")
+        if opener:
+            try:
+                sub_mod.Popen([opener, str(src.parent)], start_new_session=True)
+            except Exception:
+                pass
+    return {"ok": True, "path": str(src), "dir": str(src.parent)}
+
+
 @router.post("/api/open-folder")
 def api_open_folder() -> dict[str, Any]:
     os_mod = app_attr("os", os)
     sub_mod = app_attr("subprocess", subprocess)
+    shutil_mod = app_attr("shutil", shutil)
     out_dir = Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))
+    out_dir.mkdir(parents=True, exist_ok=True)
     if os_mod.name == "nt":
         sub_mod.Popen(["explorer", str(out_dir)])
+    else:
+        opener = shutil_mod.which("xdg-open") or shutil_mod.which("open")
+        if opener:
+            try:
+                sub_mod.Popen([opener, str(out_dir)], start_new_session=True)
+            except Exception:
+                pass
     return {"ok": True, "path": str(out_dir)}
 
 
@@ -370,6 +597,9 @@ __all__ = [
     "api_list_recipes",
     "api_logs_full",
     "api_logs_stream",
+    "api_media_download",
+    "api_media_reveal",
+    "api_media_save_as",
     "api_open_folder",
     "api_parse_comfy_recipe",
     "api_preview_cmd",

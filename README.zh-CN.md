@@ -1,8 +1,36 @@
-# Tela Studio v0.5.3
+# Tela Studio v0.5.8
+
+## RTX 20 系（sm_75）适配分支
+
+本仓库是 [panxxpan/Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio) v0.5.8 的 RTX 20 系（`sm_75`）适配分支，由 [sorrow1119](https://github.com/sorrow1119) 维护，使用 [wawo-123/tela-rtx20xx-sm75](https://github.com/wawo-123/tela-rtx20xx-sm75) `v0.5.26` 引擎。原作者署名、启动提示、防骗声明、官方链接、完整性校验和许可证文件均保留。
+
+与原版差异：放宽引擎/架构拦截；从 INT8 ConvRot 导出并使用 `text=int4`；复用共享 ComfyUI VAE；自动加入 `--tokenizer`；过滤 wawo 不支持参数；修复 Pika LoRA 旧保存状态迁移持久化；固定 6GB 显存预算与一键防爆参数；隐藏无限画布入口。
+
+### 运行前置条件
+
+- CUDA 12.x 运行时（本包按 CUDA 12.8 构建）；缺少时可能报 `cudart64_12.dll` / `cublasLt64_12.dll` 找不到或 CUDA 初始化失败。下载 [CUDA 12.8 Windows x86_64 安装程序](https://developer.download.nvidia.com/compute/cuda/12.8.0/local_installers/cuda_12.8.0_571.96_windows.exe) 或查看 [CUDA 12.8 下载页](https://developer.nvidia.com/cuda-12-8-0-download-archive)。
+- Microsoft Visual C++ 2022 x64 运行库；缺少时可能报 `VCRUNTIME140_1.dll` / `MSVCP140.dll` 或 `0xc000007b`。下载 [Microsoft 官方说明](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) 和 [VC_redist.x64.exe](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+- `ffmpeg` 与 `ffprobe` 加入 `PATH`；缺少时视频探测、导入或导出会提示找不到程序。下载 [FFmpeg 官方页](https://ffmpeg.org/download.html) 或 [gyan.dev essentials zip](https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip)，把 `bin` 目录加入 `PATH`。
+
+### 模型与安装
+
+Release 包已含 wawo `v0.5.26` 的 `bin/`、`assets/`、`presets/`，不要另下官方 tela，也不要把 Studio 拷进官方 tela 目录。模型权重自行下载并放入：
+
+| 用途 | 文件 | 目录 |
+| --- | --- | --- |
+| Ref2VA INT4 主模型 | `minimax-h3-ref2va-int4.safetensors` | `models\\diffusion_models` |
+| INT8 文本编码器源文件 | `qwen3vl_32b_minimax_h3_int8_convrot.safetensors` | `models\\text_encoders` |
+| 导出的 INT4 文本编码器 | `qwen3vl_32b_minimax_h3_int4.safetensors` | `models\\text_encoders` |
+| Pika Flex 6 步 LoRA | `pika_h3_flex_ref2va_v1_bf16.safetensors` | `models\\loras` |
+| 视频 VAE | `minimax_h3_video_vae_int8_convrot.safetensors` | `models\\vae` |
+| 音频 VAE | `minimax_h3_audio_vae_fp32.safetensors` | `models\\vae` |
+| 生图 VAE | `ostris_h3_image_vae_fp16.safetensors` | `models\\vae` |
+
+先导出 INT4 文本编码器：`bin\\tela.exe quantize --in models\\text_encoders\\qwen3vl_32b_minimax_h3_int8_convrot.safetensors -o models\\text_encoders\\qwen3vl_32b_minimax_h3_int4.safetensors --format int4`。生成时固定 `--quant text=int4`。推荐固定使用 Pika Flex 6 步极速，不要使用自动推荐档。
 
 [![多语言支持 / Language Support: English · 简体中文 · 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#多语言支持--language-support)
-[![Release: v0.5.3](https://img.shields.io/badge/Release-v0.5.3-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
-[![最佳兼容引擎: tela v0.5.22 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.22%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
+[![Release: v0.5.8-rtx20.1](https://img.shields.io/badge/Release-v0.5.8--rtx20.1-2563EB)](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases)
+[![Engine: wawo tela v0.5.26 / sm_75](https://img.shields.io/badge/Engine-wawo%20tela%20v0.5.26%20%2F%20sm__75-10B981)](https://github.com/wawo-123/tela-rtx20xx-sm75)
 
 [English](./README.md) | **简体中文** | [完整更新日志](./CHANGELOG.zh-CN.md)
 
@@ -10,7 +38,7 @@ Tela Studio 是 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) 的第三�
 
 ![Tela Studio v0.4.3 主界面](./docs/screenshots/tela-studio-main.png)
 
-> 本仓库仅包含界面层代码：`studio/` 文件夹、`启动Tela创作中台.bat`、双语词典与构建工具。`tela` 主程序、CUDA 运行库和模型权重都不在里面，请按下方步骤准备。本项目为非官方独立作品，与 Sfumato AI 无隶属关系。
+> 本分支 Release 已包含 Studio 与 wawo `v0.5.26` 引擎（`bin/`、`assets/`、`presets/`）；模型权重和 CUDA/VC++/FFmpeg 外部运行前置条件不随包提供，请按下方步骤准备。本项目为非官方独立作品，与 Sfumato AI 无隶属关系。
 
 ---
 
@@ -23,7 +51,7 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 - 语言切换仅影响界面显示，模型标识、用户提示词、CLI 参数和推理载荷保持完全一致。
 - 了解本地化架构、上游更新后的翻译审计流程及添加新语言的方法，请参阅[本地化文档](./docs/I18N.md)。
 
-## 最新更新（v0.5.3）
+## 最新更新（v0.5.8）
 
 - **提示词 `@` 自动补全全面修复与灯箱层级加固**：
   - 修复聚焦态选中 `<Picture N>` 无法写入的 Bug，提升 `.ref-pop`（`z-index: 115`）与灯箱（`z-index: 125`）层级，补齐「放大编写」弹窗与故事板逐镜卡片 `@` 补全，并支持中文全角 `＠` 触发及 `inpaint` / `extend` / `dub` / 换人场景说明。
@@ -97,7 +125,7 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 ### v0.4.13 更新要点
 
 - **全量跟进上游 `sfumato-ai/tela v0.5.20` 内核升级**：
-  - 将 `BEST_TELA_VERSION` 同步至 **`0.5.20`**，接入 Turing（`sm_75`）显卡兼容与 `attn=fp8` 仅限 Ada+（`sm_89+`）L0/L3 校验，保留 `tela doctor --json` 增量字段探测，并为 `v0.5.20` 新增 CLI 文件参数补齐 Windows 中文/非 ASCII 路径安全中转。
+  - 上游历史版本曾同步 `BEST_TELA_VERSION` 并加入 Turing 兼容路径；本分支当前基线为 wawo `v0.5.26`，只发布并验证 `sm_75` 路径，保留 `tela doctor --json` 增量字段探测与 Windows 中文/非 ASCII 路径安全中转。
   - 原生适配 **RelayVSR ×4**（专用 ×4 Flash VAE）、**Fun ControlNet-Union v2**（`--controlnet` + `--control`，默认关闭折叠收纳于专业模式）、**特征方向向量 Steering Vectors**（`--dial` + `:hold`）、`--ref` 的 `:match` / `:max` / `:prompt` 修饰符、`--spark-reblock-reuse`，以及解除 `v0.5.20+` 下故事板 `--shots --upscaler` 串联限制。
 - **独立潜空间二采层（SelfLift：`H3 3D-Conv v1` / `H3 LMS v0.1`）与严格先二采后超分管线**：
   - 将 **`H3 3D-Conv v1`** 与 **`H3 LMS v0.1`** 拆分为两款独立识别/下载的模型条目（二选一不可串联），支持 Safetensors 3D-Conv 张量校验并在模型选择框下方实时显示已绑定的本地权重文件名、体积与精度（明确提示 `.safetensors` 支持与 `.pth` 不支持）。
@@ -168,7 +196,7 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
   - 修复批量队列切换时轮询错过中间完成项导致右侧作品库（Gallery）和舞台不刷新的问题（新增 `completion_seq` 追踪与去重 SSE `queue_event: "done"` 通知，并将画廊上限由 `12` 提升至 `24`）。
   - 为 `tela.exe` 输出、故事板 `@shots` 与视频换人引导路径新增纯 ASCII 安全中转与任务隔离，修复含中文/非 ASCII 命名或目录路径下无法保存 `outputs` 的问题；为默认空输出名补全 `_1`/`_2` 递增防重名，并深拷贝批量入队载荷。
 - **全面跟进 `tela v0.5.18` 上游能力（`v0.5.9–v0.5.18`）**：
-  - `tela >= 0.5.11` 下解锁 RTX 30 / 40 系（`sm_86`/`sm_89`）运行 **NVFP4-AWQ Qwen3-VL** 文本编码器（`text=nvfp4` 走 bf16-dequant，`nvfp4a8` 保留 50 系 Blackwell 专属）。
+  - 上游历史版本曾提供其他架构的 NVFP4 文本编码器；本分支仅发布并验证 RTX 20 系 `sm_75` 兼容路径。
   - `tela >= 0.5.13` 下解锁故事板分镜同时传入首尾帧与 `--ref` 参考图。
 - **多参考图鼠标拖动排序（[Issue #22](https://github.com/panxxpan/Tela-H3-Studio/issues/22)）**：在「超清生图多参考」「视频多参参考」「换人追加参考图」「RefMod 编译器素材」四处均支持鼠标拖动（`⋮⋮` 手柄 + `↑`/`↓` 微调按钮）实时调整顺序并刷新 `<Picture N>` 编号，感谢 **[@vstone2024](https://github.com/vstone2024)**。
 - **故事板 Pika 跟随第一镜与 RefMod 磁盘删除**：
@@ -185,34 +213,18 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 
 ## 需要准备什么
 
-- **系统与显卡**：Windows 10 或 11，NVIDIA 显卡，显存 6GB 起步。`tela` 预编译包面向 `sm_86`、`sm_89`、`sm_120` 架构（RTX 30、40、50 系），多卡主机（如 40 系 + 50 系混插）可直接在界面内指定目标显卡。
-- **显卡驱动**：支持 CUDA 12.8 或更高版本（Windows 推荐 `572+` 驱动）。
-- **磁盘空间**：预留 40GB 以上空间放模型（4-bit Qwen3-VL 与 Viggle INT4 体积均减半，且支持只读复用 ComfyUI 目录已有模型）。
-- **系统内存**：物理内存不超过 32GB 的电脑，建议把 Windows 虚拟内存设为 45GB–65GB（放在固态硬盘上），界面会自动读取本机真实可用提交内存给出防爆提醒。
-- **Python**：Python 3.9 以上。没装也没关系，首次启动会自动下载免安装版 Python 3.12。
-- **Tela 引擎**：到 [tela Releases](https://github.com/sfumato-ai/tela/releases) 下载 `tela-windows-x86_64-cu134.zip`（CUDA 13+ 驱动）或 `tela-windows-x86_64-cu128.zip` 并解压（若使用原生 **RelayVSR / SeedVR2** 超分，需使用最新 `tela main` 构建版）。最佳兼容 **tela v0.5.22 / main**（通过严格 L0 版本门禁向后兼容 `v0.5.1+`）。
+- **系统与显卡**：Windows 10 或 11，NVIDIA RTX 20 系 Turing，`sm_75`，显存 6GB 起步；本分支不面向 RTX 30/40/50 系。
+- **运行前置条件**：CUDA 12.x 运行时、Visual C++ 2022 x64 运行库，以及 `ffmpeg.exe` / `ffprobe.exe` 所在目录加入 `PATH`。缺失时分别会出现 CUDA DLL、VC++ DLL 或 ffmpeg/ffprobe 找不到等错误；下载链接见上方「运行前置条件」。
+- **磁盘与内存**：为模型预留 40GB 以上；32GB 内存机器建议把 Windows 虚拟内存放在 SSD。模型可只读复用 ComfyUI 目录。
+- **引擎**：本分支已包含 [wawo v0.5.26](https://github.com/wawo-123/tela-rtx20xx-sm75)；[上游官方 tela Releases](https://github.com/sfumato-ai/tela/releases) 仅作为原版参考，不要覆盖本分支引擎。
 
 ## 安装
 
-1. 前往 [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) 下载 `Tela-H3-Studio-v0.5.3.zip`（或点 Code → Download ZIP）并解压。
-2. 把 `studio/` 文件夹、`run_tela.py` 和 `启动Tela创作中台.bat` 放进 `tela` 解压目录，与 `bin` 同级：
-
-   ```text
-   D:\Tela\
-   ├── bin\tela.exe           官方包自带
-   ├── assets\                官方包自带
-   ├── presets\               官方包自带
-   ├── studio\                本仓库
-   ├── run_tela.py            本仓库
-   └── 启动Tela创作中台.bat    本仓库
-   ```
-
-3. 双击 `启动Tela创作中台.bat`。它会自动查找或下载便携 Python、安装界面依赖并打开窗口。工作期间请保持黑色命令行窗口开启。
-4. 点击顶部的「模型管家」：
-   - **多卡用户**：先在「运行显卡设备 (`--device`)」选中目标显卡，界面会自动按该卡架构给出精度推荐（如 RTX 50 系自动高亮 `NVFP4`）。
-   - **已有 ComfyUI**：填入 ComfyUI 目录并点「关联 / 扫描目录」，零空间复用已有 H3 模型。
-   - **全新部署**：选择存放目录，按显卡与玩法勾选组合（50 系首选 NVFP4，30/40 系首选 INT4；依托 50 层按块流式机制，小显存同样可选 21GB 魔搭直连原版 INT8），点击「一键下载所选组合」即可自动补齐 CUDA 12 运行库、FFmpeg 与模型。
-
+1. 从本 fork 的 [Releases](https://github.com/sorrow1119/Tela-H3-rtx20-Studio/releases) 下载 `Tela-H3-Studio-v0.5.8-rtx20.1-win64-rtx20-sm75.zip` 并解压。
+2. 安装 CUDA 12.x、VC++ 2022 x64，并把 FFmpeg 的 `bin` 目录加入 `PATH`。
+3. Release 包已含 `bin/`、`assets/`、`presets/`、`bin/qwen2-tokenizer` 和 wawo 引擎；不要下载官方引擎，也不要把 `studio/` 拷入其他 tela 目录。
+4. 按上方模型表下载模型并放入对应目录；先从 INT8 ConvRot 文件执行 `tela quantize --format int4` 导出 INT4 文本编码器，运行固定 `--quant text=int4`。
+5. 双击 `启动Tela创作中台.bat`。已有 ComfyUI 用户可在「模型管家」中关联/扫描共享目录，复用视频 VAE 与音频 VAE。
 ## 主要功能
 
 - **双工作区互通与 L0–L6 防冲突门禁**：右上角一键切换**新手模式**（三步直出，与专业模式流派实时同步）与**专业模式**（01 流派与底座 → 02 素材剧本 → 03 画布与滑窗 → 04 采样防冲突），内置等宽 6 格推理流派快捷切换（LightX2V 8步 / Pika 6步 / CZX 15步 / 原生 25步 TeaCache / pi-H3 4步 DWD / 自动重置），含 L0–L6 实时防呆拦截与运行前最终参数体检弹窗。

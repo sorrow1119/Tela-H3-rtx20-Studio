@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import json
 import math
+import os
 from pathlib import Path
 import re
 from typing import Any
@@ -106,90 +108,168 @@ def resolve_auto_checkpoint_and_lora(
 
     ckpt_role = infer_ckpt_role(final_ckpt)
     role_want = "fl2va" if ckpt_role == "fl2va" else ("ref2va" if ckpt_role == "ref2va" else ("fl2va" if "fl2va" in final_ckpt.lower() else "ref2va"))
+    final_lora = resolve_lora_for_role(
+        loras,
+        requested_lora,
+        role_want,
+        ckpt_name=final_ckpt,
+        prefer_role=prefer_role,
+        allow_same_family_role_map=allow_same_family_role_map,
+    )
+    return final_ckpt, final_lora
 
+
+def resolve_lora_for_role(
+    loras: list[dict[str, Any]],
+    requested_lora: str,
+    role_want: str,
+    *,
+    ckpt_name: str = "",
+    prefer_role: str = "",
+    allow_same_family_role_map: bool = False,
+) -> str:
+    """Resolves a LoRA alias (auto_*, auto) or explicit filename against a target checkpoint role."""
     req_lora = (requested_lora or "auto").strip()
+    role_ok = lambda l: (l.get("role") or "") in (role_want, "any", "general", "")
     if req_lora == "auto_lightx2v":
         if role_want == "ref2va":
             matched = next((l["filename"] for l in loras if "ref2v_turbo_8step" in l["filename"].lower()), "")
             if not matched:
                 matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and infer_lora_family(l["filename"]) == "lightx2v"), "")
-            if not matched:
-                matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
         else:
             matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
+            if not matched:
+                matched = next((l["filename"] for l in loras if l["role"] == "fl2va" and infer_lora_family(l["filename"]) == "lightx2v"), "")
         if not matched:
             matched = next((l["filename"] for l in loras if l["role"] == role_want and is_accel_lora(l["filename"])), "")
+        return matched or "none"
+    if req_lora == "auto_lightx2v_4step":
+        matched = next(
+            (l["filename"] for l in loras if "4step" in l["filename"].lower() and ("lightx2v" in l["filename"].lower() or "turbo" in l["filename"].lower()) and l["role"] == role_want),
+            "",
+        )
         if not matched:
-            matched = next((l["filename"] for l in loras if l["role"] == "fl2va" and is_accel_lora(l["filename"])), "")
-        final_lora = matched or "none"
-    elif req_lora == "auto_anyflow2":
+            matched = next(
+                (l["filename"] for l in loras if "4step" in l["filename"].lower() and ("lightx2v" in l["filename"].lower() or "turbo" in l["filename"].lower()) and role_ok(l)),
+                "",
+            )
+        if not matched:
+            matched = next((l["filename"] for l in loras if ("ref2v_turbo_8step" if role_want == "ref2va" else "fl2v_turbo_8step") in l["filename"].lower()), "")
+        if not matched:
+            matched = next((l["filename"] for l in loras if l["role"] == role_want and is_accel_lora(l["filename"])), "")
+        return matched or "none"
+    if req_lora == "auto_anyflow2":
         matched = next(
             (l["filename"] for l in loras if "anyflow" in l["filename"].lower() and l["role"] == role_want),
             "",
         )
         if not matched:
-            matched = next((l["filename"] for l in loras if "anyflow" in l["filename"].lower()), "")
-        final_lora = matched or "none"
-    elif req_lora == "auto_pika":
+            matched = next((l["filename"] for l in loras if "anyflow" in l["filename"].lower() and role_ok(l)), "")
+        return matched or "none"
+    if req_lora == "auto_dmad_8step":
         matched = next(
-            (l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want),
+            (l["filename"] for l in loras if "dmad" in l["filename"].lower() and "8step" in l["filename"].lower() and role_ok(l)),
             "",
         )
         if not matched:
+            matched = next((l["filename"] for l in loras if "dmad" in l["filename"].lower() and role_ok(l)), "")
+        return matched or "none"
+    if req_lora == "auto_dmad_4step":
+        matched = next(
+            (l["filename"] for l in loras if "dmad" in l["filename"].lower() and "4step" in l["filename"].lower() and role_ok(l)),
+            "",
+        )
+        if not matched:
+            matched = next((l["filename"] for l in loras if "dmad" in l["filename"].lower() and role_ok(l)), "")
+        return matched or "none"
+    if req_lora == "auto_pika_8step":
+        matched = next(
+            (l["filename"] for l in loras if "pika" in l["filename"].lower() and "8step" in l["filename"].lower() and l["role"] == role_want),
+            "",
+        )
+        if not matched:
+            matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and "8step" in l["filename"].lower() and role_ok(l)), "")
+        if not matched:
+            matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want), "")
+        if not matched:
+            matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and role_ok(l)), "")
+        return matched or "none"
+    if req_lora == "auto_pika":
+        matched = next(
+            (l["filename"] for l in loras if "pika" in l["filename"].lower() and "8step" not in l["filename"].lower() and l["role"] == role_want),
+            "",
+        )
+        if not matched:
+            matched = next(
+                (l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want),
+                "",
+            )
+        if not matched:
+            matched = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and role_ok(l)), "")
+        if not matched:
+            # The RTX20 branch uses the installed Ref2VA Pika file for T2V
+            # when a separate FL2VA Pika file is not present.
+            matched = next(
+                (
+                    l["filename"]
+                    for l in loras
+                    if "pika" in l["filename"].lower()
+                    and "8step" not in l["filename"].lower()
+                    and infer_lora_family(l["filename"]) == "pika"
+                ),
+                "",
+            )
+        if not matched:
             matched = next((l["filename"] for l in loras if l["role"] == role_want and is_accel_lora(l["filename"])), "")
-        final_lora = matched or "none"
-    elif not req_lora or req_lora == "auto":
-        ckpt_low = final_ckpt.lower()
+        return matched or "none"
+    if not req_lora or req_lora == "auto":
+        ckpt_low = (ckpt_name or "").lower()
         if "image" in ckpt_low:
-            final_lora = "none"
-        elif ckpt_role == "fl2va":
+            return "none"
+        if role_want == "fl2va":
             matched = next((l["filename"] for l in loras if "fl2v_turbo_8step" in l["filename"].lower()), "")
             if not matched:
                 matched = next((l["filename"] for l in loras if l["role"] == "fl2va" and is_accel_lora(l["filename"])), "")
-            final_lora = matched or "none"
-        else:
-            if prefer_role == "fl2va" and not allow_same_family_role_map and "hybrid" not in ckpt_low:
-                final_lora = "none"
+            return matched or "none"
+        if prefer_role == "fl2va" and not allow_same_family_role_map and "hybrid" not in ckpt_low:
+            return "none"
+        matched = next((l["filename"] for l in loras if "ref2v_turbo_8step" in l["filename"].lower()), "")
+        if not matched:
+            matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and is_accel_lora(l["filename"])), "")
+        return matched or "none"
+    final_lora = req_lora
+    if allow_same_family_role_map and role_want in ("fl2va", "ref2va"):
+        l_role = infer_lora_role(req_lora)
+        l_fam = infer_lora_family(req_lora)
+        if l_role in ("fl2va", "ref2va") and l_role != role_want and l_fam in ("pika", "pika_8step", "anyflow2", "lightx2v"):
+            if l_fam == "lightx2v":
+                step_tag = "4step" if "4step" in req_lora.lower() else "8step"
+                mapped = next(
+                    (
+                        l["filename"]
+                        for l in loras
+                        if step_tag in l["filename"].lower()
+                        and l["role"] == role_want
+                        and infer_lora_family(l["filename"]) == "lightx2v"
+                    ),
+                    "",
+                )
+                if not mapped:
+                    mapped = next(
+                        (l["filename"] for l in loras if l["role"] == role_want and infer_lora_family(l["filename"]) == "lightx2v"),
+                        "",
+                    )
             else:
-                matched = next((l["filename"] for l in loras if "ref2v_turbo_8step" in l["filename"].lower()), "")
-                if not matched:
-                    matched = next((l["filename"] for l in loras if l["role"] == "ref2va" and is_accel_lora(l["filename"])), "")
-                final_lora = matched or "none"
-    else:
-        final_lora = req_lora
-        if allow_same_family_role_map and role_want in ("fl2va", "ref2va"):
-            l_role = infer_lora_role(req_lora)
-            l_fam = infer_lora_family(req_lora)
-            if l_role in ("fl2va", "ref2va") and l_role != role_want and l_fam in ("pika", "pika_8step", "anyflow2", "lightx2v"):
-                if l_fam == "lightx2v":
-                    step_tag = "4step" if "4step" in req_lora.lower() else "8step"
-                    mapped = next(
-                        (
-                            l["filename"]
-                            for l in loras
-                            if step_tag in l["filename"].lower()
-                            and l["role"] == role_want
-                            and infer_lora_family(l["filename"]) == "lightx2v"
-                        ),
-                        "",
-                    )
-                    if not mapped:
-                        mapped = next(
-                            (l["filename"] for l in loras if l["role"] == role_want and infer_lora_family(l["filename"]) == "lightx2v"),
-                            "",
-                        )
-                else:
-                    fam_kw = "anyflow" if l_fam == "anyflow2" else ("8step" if l_fam == "pika_8step" else "pika")
-                    mapped = next(
-                        (l["filename"] for l in loras if fam_kw in l["filename"].lower() and l["role"] == role_want and infer_lora_family(l["filename"]) == l_fam),
-                        "",
-                    )
-                    if not mapped and l_fam == "pika":
-                        mapped = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want), "")
-                if mapped:
-                    final_lora = mapped
-
-    return final_ckpt, final_lora
+                fam_kw = "anyflow" if l_fam == "anyflow2" else ("8step" if l_fam == "pika_8step" else "pika")
+                mapped = next(
+                    (l["filename"] for l in loras if fam_kw in l["filename"].lower() and l["role"] == role_want and infer_lora_family(l["filename"]) == l_fam),
+                    "",
+                )
+                if not mapped and l_fam == "pika":
+                    mapped = next((l["filename"] for l in loras if "pika" in l["filename"].lower() and l["role"] == role_want), "")
+            if mapped:
+                final_lora = mapped
+    return final_lora
 
 
 def _resolve_nested_catalog_vae(scan: dict[str, Any], cat_id: str, models_dir: str) -> str:
@@ -525,29 +605,25 @@ def select_quant_and_lora_flags(
         dq = "nvfp4" if is_nvfp4 and gpu_cc >= 120 else "w4a8"
     flags += ["--quant", f"dit={dq}"]
 
-    legacy_wawo_sm75 = bool(tela_caps and tela_caps.get("legacy_wawo_sm75"))
-
-    # 1b. Explicit model paths MUST come before `--quant vae-video-dec=...`.
-    # wawo v0.4.27 resolves its VAE stack by model name/root and does not
-    # expose the newer --video-vae/--video-vae-decode/--audio-vae switches.
+    # 1b. Explicit model paths MUST come before `--quant vae-video-dec=...`:
     # h3/options.cpp resets video_vae_decode to the bare int8 filename when the quant
     # flag is parsed while no explicit --video-vae-decode was seen yet (and an
     # --video-vae-decode appearing AFTER `--quant vae-video-dec=int4` downgrades the
     # precision back to int8), so nested/custom VAE paths only survive if emitted first.
     eff_te = (cli_text_encoder or (text_encoder if text_encoder and text_encoder.strip() not in ("", "auto") else "")).strip()
-    if eff_te and not legacy_wawo_sm75:
+    if eff_te:
         flags += ["--text-encoder", eff_te]
     vdq = (vae_dec_quant or "auto").strip().lower()
-    if cli_video_vae and not legacy_wawo_sm75:
+    if cli_video_vae:
         flags += ["--video-vae", cli_video_vae]
     eff_dec_cli = (
         str(cli_video_vae_decode).strip()
         if cli_video_vae_decode is not None
         else ("" if (vdq == "fp16" and "int8" in cli_video_vae.lower()) else cli_video_vae)
     )
-    if eff_dec_cli and not legacy_wawo_sm75:
+    if eff_dec_cli:
         flags += ["--video-vae-decode", eff_dec_cli]
-    if cli_audio_vae and not legacy_wawo_sm75:
+    if cli_audio_vae:
         flags += ["--audio-vae", cli_audio_vae]
 
     # 2. Video VAE quantization (v0.4.21..v0.5.22: vae-video-enc=int8|fp16, vae-video-dec=int8|int8:bf16|int4|fp16)
@@ -582,7 +658,7 @@ def select_quant_and_lora_flags(
         flags += ["--quant", f"text={eff_tq}"]
 
     lim = app_attr("_normalize_gpu_limit", _normalize_gpu_limit)(gpu_limit)
-    if lim >= 10 and (tela_caps is None or tela_caps.get("gpu_limit", True)):
+    if lim >= 10:
         flags += ["--gpu-limit", f"{lim}%"]
 
     cg = (cuda_graph or "auto").strip().lower()
@@ -619,8 +695,7 @@ def select_quant_and_lora_flags(
 
     # 4. Spark sparse attention (must be explicit because --checkpoint skips presets/default.txt!)
     sm = (spark_mode or "auto").strip().lower()
-    spark_supported = tela_caps is None or tela_caps.get("spark", True)
-    if is_video and spark_supported:
+    if is_video:
         if sm == "off":
             flags += ["--spark", "off"]
         elif sm == "on" or (sm == "auto" and (is_remake or vram_policy != "quality")):
@@ -637,17 +712,24 @@ def select_quant_and_lora_flags(
                 tela_caps is None or tela_caps.get("spark_reblock_reuse")
             ):
                 flags += ["--spark-reblock-reuse", "off"]
-    elif spark_supported and sm == "on":
+    elif sm == "on":
         flags += ["--spark", "on"]
-    elif spark_supported and sm == "off":
+    elif sm == "off":
         flags += ["--spark", "off"]
 
-    # 5. Step cache (TeaCache / Taylor / Reuse)
+    # 5. Step cache (TeaCache / Taylor / Reuse / LiteCa)
     sc = (step_cache or "off").strip().lower()
-    if is_video and not is_remake and sc in ("tea", "taylor", "reuse", "reuse+tea"):
-        flags += ["--step-cache", sc]
-        if step_cache_thresh is not None and float(step_cache_thresh) > 0:
-            flags += ["--step-cache-thresh", f"{float(step_cache_thresh):g}"]
+    if is_video and not is_remake and sc in ("tea", "taylor", "reuse", "reuse+tea", "reuse+taylor", "liteca"):
+        liteca_blocked = (
+            sc == "liteca"
+            and isinstance(tela_caps, dict)
+            and "step_cache_liteca" in tela_caps
+            and not tela_caps.get("step_cache_liteca")
+        )
+        if not liteca_blocked:
+            flags += ["--step-cache", sc]
+            if sc != "liteca" and step_cache_thresh is not None and float(step_cache_thresh) > 0:
+                flags += ["--step-cache-thresh", f"{float(step_cache_thresh):g}"]
 
     # 6. LoRAs & optional pi-H3 DWD adapter (--checkpoint skips preset LoRAs, so omit redundant `--lora none`)
     lora_low = "none" if is_remake else (lora_file or "none").strip().lower()
@@ -1439,12 +1521,24 @@ def _build_latent_upscaler_cli_spec(
     audio_arg: str = "",
     use_window: bool = False,
     tela_caps: dict[str, Any] | None = None,
+    steps: int = 0,
+    mounted_loras: list[str] | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    """Builds validated `--latent-upscaler` CLI spec (`split`, `refine`, or `upscale_only`, tela v0.5.20+)."""
+    """Builds validated `--latent-upscaler` CLI spec (`split`, `refine`, `upscale_only`, or TaoMate-RefVSR)."""
     raw = (latent_upscaler or "off").strip()
     low = raw.lower()
     if not raw or low in ("off", "none"):
-        return "", {"scale": 1.0, "size": "", "mode": "split", "s1": 0, "s2": 0, "refine_base_steps": 0, "refine_stage2_steps": 0}
+        return "", {
+            "scale": 1.0,
+            "size": "",
+            "mode": "split",
+            "s1": 0,
+            "s2": 0,
+            "refine_base_steps": 0,
+            "refine_stage2_steps": 0,
+            "is_taomate_refvsr": False,
+            "steps": 0,
+        }
 
     compute_tela_capabilities = app_attr("compute_tela_capabilities", _default_compute_tela_capabilities)
     tela_ver = str(doc.get("tela_version") or "")
@@ -1463,6 +1557,7 @@ def _build_latent_upscaler_cli_spec(
 
     lu_list = scan.get("available_latent_upscalers") or []
     matched: dict[str, Any] = {}
+    want_taomate = low in ("taomate", "taomate_refvsr", "taomate-refvsr", "refvsr")
     want_lms = low in ("lms_v01", "lms-v01", "lms")
     want_3dconv = low in ("3d_conv_v1", "3dconv_v1", "3d-conv-v1")
     for u in lu_list:
@@ -1472,14 +1567,33 @@ def _build_latent_upscaler_cli_spec(
         if low == fn.lower() or low == Path(fn).name.lower():
             matched = u
             break
-    if not matched and want_lms:
+    if not matched and want_taomate:
+        for u in lu_list:
+            fn_low = str(u.get("filename") or "").lower()
+            if (
+                str(u.get("variant") or "").lower() == "taomate_refvsr"
+                or "taomate" in fn_low
+                or "refvsr" in fn_low
+                or Path(fn_low).name == "upsampler.safetensors"
+            ):
+                matched = u
+                break
+    elif not matched and want_lms:
         for u in lu_list:
             if str(u.get("variant") or "").lower() == "lms_v01" or "lms" in str(u.get("filename") or "").lower():
                 matched = u
                 break
     elif not matched and want_3dconv:
         for u in lu_list:
-            if str(u.get("variant") or "").lower() == "3d_conv_v1" or "lms" not in str(u.get("filename") or "").lower():
+            fn_low = str(u.get("filename") or "").lower()
+            var_low = str(u.get("variant") or "").lower()
+            if var_low == "3d_conv_v1" or (
+                var_low != "taomate_refvsr"
+                and "lms" not in fn_low
+                and "taomate" not in fn_low
+                and "refvsr" not in fn_low
+                and Path(fn_low).name != "upsampler.safetensors"
+            ):
                 matched = u
                 break
     elif not matched and low in ("auto", "default", "3dconv", "3d-conv") and lu_list:
@@ -1492,7 +1606,9 @@ def _build_latent_upscaler_cli_spec(
     else:
         base_tok = raw.replace("\\", "/")
         if caps.get("latent_upscaler") and not Path(raw).is_file():
-            if want_lms:
+            if want_taomate:
+                miss_msg = "未检测到 TaoMate-RefVSR 2K 潜空间放大器权重，请在「模型管家」下载（`models/latent_upscale_models/taomate_refvsr_upsampler.safetensors`）。"
+            elif want_lms:
                 miss_msg = "未检测到 H3 LMS v0.1 锐度潜空间二采模型，请在「模型管家」下载对应权重（`models/latent_upscale_models/`）。"
             elif want_3dconv:
                 miss_msg = "未检测到 H3 3D-Conv v1 潜空间二采模型，请在「模型管家」下载对应权重（`models/latent_upscale_models/`）。"
@@ -1507,6 +1623,53 @@ def _build_latent_upscaler_cli_spec(
                 message=miss_msg,
                 fix_label="关闭潜空间超分",
                 fix_patch={"latent_upscaler": "off"},
+            )
+
+    base_name_low = Path(base_tok).name.lower()
+    is_taomate_refvsr = bool(
+        want_taomate
+        or "taomate" in base_tok.lower()
+        or "refvsr" in base_tok.lower()
+        or base_name_low == "upsampler.safetensors"
+        or str(matched.get("variant") or "").strip().lower() == "taomate_refvsr"
+    )
+    if is_taomate_refvsr:
+        if "taomate_refvsr" in caps:
+            taomate_ok = bool(caps.get("taomate_refvsr"))
+        else:
+            taomate_ok = bool(compute_tela_capabilities(tela_ver, probe_cli=True).get("taomate_refvsr"))
+        if not taomate_ok:
+            _add_conflict(
+                conflicts,
+                cid="taomate_requires_0524",
+                layer="L0",
+                severity="error",
+                hard=True,
+                message=f"TaoMate-RefVSR 2K 潜空间放大器需 tela v0.5.24+（当前本机为 tela {tela_ver or '未知'}）。",
+                fix_label="关闭潜空间超分",
+                fix_patch={"latent_upscaler": "off"},
+            )
+        has_adapter = False
+        for lr in mounted_loras or []:
+            l_low = str(lr or "").strip().lower().replace("\\", "/")
+            if not l_low or l_low in ("none", "auto"):
+                continue
+            if (
+                "taomate" in l_low
+                or "refvsr" in l_low
+                or Path(l_low).name == "adapter.safetensors"
+                or ("adapter" in l_low and "dwd" not in l_low and "pi_h3" not in l_low and "pih3" not in l_low)
+            ):
+                has_adapter = True
+                break
+        if not has_adapter:
+            _add_conflict(
+                conflicts,
+                cid="taomate_adapter_missing",
+                layer="L3",
+                severity="warn",
+                hard=False,
+                message="已选用 TaoMate-RefVSR 潜空间放大器，但当前未挂载配套 RefVSR Adapter LoRA（`taomate_refvsr_adapter.safetensors` / `adapter.safetensors`），2K 细节还原与一致性会明显减弱。",
             )
 
     if is_remake:
@@ -1548,7 +1711,7 @@ def _build_latent_upscaler_cli_spec(
         lu_mode = "refine"
     if lu_mode not in ("split", "refine", "upscale_only"):
         lu_mode = "split"
-    if lu_mode == "split" and use_window:
+    if lu_mode == "split" and use_window and not is_taomate_refvsr:
         _add_conflict(
             conflicts,
             cid="latent_upscaler_split_window_mutex",
@@ -1564,7 +1727,26 @@ def _build_latent_upscaler_cli_spec(
     v_s2 = 0
     refine_base_steps = 0
     refine_stage2_steps = 0
-    if lu_mode == "split":
+    lu_steps_val = int(steps or 0)
+    if is_taomate_refvsr:
+        raw_dn = float(denoise if denoise is not None else 0.45)
+        if not (0.0 < raw_dn <= 1.0):
+            _add_conflict(
+                conflicts,
+                cid="latent_upscaler_invalid_denoise",
+                layer="L3",
+                severity="error",
+                hard=True,
+                message="后段潜空间精修强度 `denoise` 必须在 (0, 1] 范围内（建议 0.35~0.55）。",
+                fix_label="设为 0.45",
+                fix_patch={"latent_upscaler_denoise": 0.45},
+            )
+            raw_dn = 0.45
+        if lu_mode == "refine" or (lu_mode != "upscale_only" and denoise is not None and abs(raw_dn - 0.45) > 1e-4):
+            parts.append(f"denoise={raw_dn:g}")
+        if lu_steps_val in (1, 2):
+            parts.append(f"steps={lu_steps_val}")
+    elif lu_mode == "split":
         raw_s1 = int(s1 if s1 is not None else 0)
         raw_s2 = int(s2 if s2 is not None else 0)
         k_steps = (len(valid_knots.split(",")) - 1) if valid_knots else 0
@@ -1711,7 +1893,9 @@ def _build_latent_upscaler_cli_spec(
                 fix_patch={"latent_upscaler_scale": 2.0},
             )
             sc_val = 2.0
-        elif abs(sc_val - 2.0) > 1e-3:
+            if is_taomate_refvsr:
+                parts.append(f"x{sc_val:g}")
+        elif is_taomate_refvsr or abs(sc_val - 2.0) > 1e-3:
             parts.append(f"x{sc_val:g}")
 
     return ":".join(parts), {
@@ -1722,6 +1906,8 @@ def _build_latent_upscaler_cli_spec(
         "s2": v_s2,
         "refine_base_steps": refine_base_steps,
         "refine_stage2_steps": refine_stage2_steps,
+        "is_taomate_refvsr": is_taomate_refvsr,
+        "steps": lu_steps_val if is_taomate_refvsr and lu_steps_val in (1, 2) else 0,
     }
 
 
@@ -2292,6 +2478,19 @@ def _is_resolved_ckpt_unpruned(
     return False
 
 
+WIN_FFMPEG_EMBED_SAFE_CHARS = 8000
+
+
+def _estimate_windows_ffmpeg_metadata_chars(req: Any) -> int:
+    """Conservatively estimates Windows CreateProcess length for ffmpeg `-metadata comment=...`."""
+    prompt = str(getattr(req, "prompt", "") or "")
+    prompt_neg = str(getattr(req, "prompt_neg", "") or "")
+    shots_raw = getattr(req, "shots", None)
+    shots_blob = json.dumps(shots_raw, ensure_ascii=False) if isinstance(shots_raw, list) and shots_raw else ""
+    raw_json = json.dumps({"prompt": prompt, "prompt_neg": prompt_neg, "shots": shots_blob}, ensure_ascii=False)
+    return len(raw_json) + raw_json.count('"') * 2 + raw_json.count("\\") * 2 + 2500
+
+
 def _build_v0521_inference_flags(
     req: Any,
     *,
@@ -2302,6 +2501,8 @@ def _build_v0521_inference_flags(
     eff_cfg: float,
     use_window: bool = False,
     controlnet_active: bool = False,
+    task_kind: str = "video",
+    is_windows: bool | None = None,
 ) -> tuple[list[str], dict[str, str]]:
     """Builds `--guidance`, `--slg`, `--refiner-residency`, and `--metadata` flags + L1/L2/L3 guards."""
     flags: list[str] = []
@@ -2410,6 +2611,7 @@ def _build_v0521_inference_flags(
 
     meta_mode = (getattr(req, "metadata_mode", "embed") or "embed").strip().lower()
     eff_metadata = "embed"
+    win_host = (app_attr("os", os).name == "nt") if is_windows is None else bool(is_windows)
     if meta_mode in ("sidecar", "none"):
         if tela_caps.get("metadata", False):
             flags += ["--metadata", meta_mode]
@@ -2425,6 +2627,23 @@ def _build_v0521_inference_flags(
                 fix_label="切回默认内嵌",
                 fix_patch={"metadata_mode": "embed"},
             )
+    elif (
+        meta_mode == "embed"
+        and win_host
+        and task_kind in ("video", "swap")
+        and bool(tela_caps.get("metadata", False))
+        and _estimate_windows_ffmpeg_metadata_chars(req) >= WIN_FFMPEG_EMBED_SAFE_CHARS
+    ):
+        flags += ["--metadata", "sidecar"]
+        eff_metadata = "sidecar"
+        _add_conflict(
+            conflicts,
+            cid="win_ffmpeg_metadata_auto_sidecar",
+            layer="L2",
+            severity="info",
+            hard=False,
+            message="提示词或分镜脚本较长，Windows 下已自动将元数据切换为独立 .json 文件 (--metadata sidecar)，防止最终合成 MP4 时触发 FFmpeg 命令行超长报错 (WinError 206)。",
+        )
 
     return flags, {
         "guidance": raw_guidance if guidance_active else "",
@@ -2434,8 +2653,137 @@ def _build_v0521_inference_flags(
     }
 
 
+_SPECTRAL_COMPAT_SAMPLERS = ("lcm", "euler", "piflow", "res_multistep", "dpmpp_2m")
+_SPECTRAL_INCOMPAT_SAMPLERS = ("er_sde", "res_2s", "euler_ancestral", "dpmpp_2m_sde", "dpmpp_3m_sde")
+
+
+def _normalize_spectral_spec(raw: Any, *, expert_override: bool = False) -> tuple[str, bool]:
+    """Normalizes `--spectral` value (`off | on | speed`, allowing `:suffix` under expert_override)."""
+    val = str(raw or "off").strip().lower()
+    if val in ("", "off", "none"):
+        return "off", True
+    if val in ("on", "speed"):
+        return val, True
+    if val.startswith(("on:", "speed:")):
+        if expert_override and len(val.split(":", 1)[1].strip()) > 0:
+            return val, True
+        return val.split(":", 1)[0], True
+    return "off", False
+
+
+def _validate_and_resolve_spectral(
+    spectral_raw: Any,
+    *,
+    task_kind: str,
+    sampler_eff: str = "",
+    expert_override: bool = False,
+    tela_version: str = "",
+    tela_caps: dict[str, Any] | None = None,
+    conflicts: list[dict[str, Any]],
+    use_window: bool = False,
+    is_remake: bool = False,
+    is_dub: bool = False,
+    is_extend: bool = False,
+    has_guidance: bool = False,
+    has_slg: bool = False,
+    has_inpaint: bool = False,
+    has_controlnet: bool = False,
+    has_latent_upscaler: bool = False,
+    has_pins_or_kf: bool = False,
+) -> tuple[list[str], str]:
+    """Validates Spectral Tracing guards and returns (`flags`, `effective_spectral`)."""
+    norm_val, _ = _normalize_spectral_spec(spectral_raw, expert_override=expert_override)
+    if norm_val == "off":
+        return [], "off"
+
+    compute_tela_capabilities = app_attr("compute_tela_capabilities", _default_compute_tela_capabilities)
+    base_caps = compute_tela_capabilities(tela_version, probe_cli=True)
+    caps = {**base_caps, **(tela_caps if isinstance(tela_caps, dict) else {})}
+    if not caps.get("spectral", False):
+        _add_conflict(
+            conflicts,
+            cid="spectral_requires_0523",
+            layer="L0",
+            severity="error",
+            hard=True,
+            message=f"Spectral 频谱轨迹缓存 (`--spectral`) 需 tela v0.5.23+（当前本机为 tela {tela_version or '未知'}）。",
+            fix_label="关闭 Spectral",
+            fix_patch={"spectral": "off"},
+        )
+        return [], "off"
+
+    eff_spectral = norm_val
+    if (eff_spectral == "speed" or eff_spectral.startswith("speed:")) and not caps.get("spectral_speed", False):
+        _add_conflict(
+            conflicts,
+            cid="spectral_speed_downgraded_0523",
+            layer="L0",
+            severity="warn",
+            hard=False,
+            message=f"`--spectral speed` 极速模式需 tela v0.5.24+（当前本机为 tela {tela_version or '0.5.23'}），已自动降级为标准 `--spectral on`。",
+        )
+        eff_spectral = "on"
+
+    if task_kind == "image" and (eff_spectral == "speed" or eff_spectral.startswith("speed:")):
+        eff_spectral = "on"
+
+    hard_blocked = False
+    samp_low = (sampler_eff or "").strip().lower()
+    if samp_low and (samp_low in _SPECTRAL_INCOMPAT_SAMPLERS or samp_low not in _SPECTRAL_COMPAT_SAMPLERS):
+        _add_conflict(
+            conflicts,
+            cid="spectral_sampler_incompatible",
+            layer="L2",
+            severity="error",
+            hard=True,
+            message=f"Spectral 轨迹预测不兼容 `{samp_low}` 采样器（仅支持 lcm / euler / piflow / res_multistep / dpmpp_2m）。",
+            fix_label="关闭 Spectral",
+            fix_patch={"spectral": "off"},
+        )
+        hard_blocked = True
+
+    mutex_reasons: list[str] = []
+    if use_window:
+        mutex_reasons.append("分窗滑窗 (--window-frames)")
+    if is_remake:
+        mutex_reasons.append("Viggle Remake (--remake)")
+    if is_dub:
+        mutex_reasons.append("无损配音 (--dub)")
+    if is_extend:
+        mutex_reasons.append("视频续写 (--extend)")
+    if has_guidance:
+        mutex_reasons.append("APG/CFG++ 引导 (--guidance)")
+    if has_slg:
+        mutex_reasons.append("跳层引导 (--slg)")
+    if has_inpaint:
+        mutex_reasons.append("局部重绘/遮罩/FaceFix (--canvas / --mask / --facefix / denoise<1)")
+    if has_controlnet:
+        mutex_reasons.append("ControlNet (--controlnet)")
+    if has_latent_upscaler:
+        mutex_reasons.append("潜空间二采 (--latent-upscaler)")
+    if has_pins_or_kf:
+        mutex_reasons.append("关键帧锚定 (--pins / --keyframe-until)")
+    if mutex_reasons:
+        _add_conflict(
+            conflicts,
+            cid="spectral_feature_mutex",
+            layer="L3",
+            severity="error",
+            hard=True,
+            message="`--spectral` 与当前已启用的上游功能互斥：" + "、".join(mutex_reasons) + "。",
+            fix_label="关闭 Spectral",
+            fix_patch={"spectral": "off"},
+        )
+        hard_blocked = True
+
+    if hard_blocked:
+        return [], "off"
+    return ["--spectral", eff_spectral], eff_spectral
+
+
 __all__ = [
     "GUIDE_MP_CARTOON",
+    "WIN_FFMPEG_EMBED_SAFE_CHARS",
     "_TEXT_QUANT_COMPAT_PRECISIONS",
     "_auto_split_latent_steps",
     "_build_controlnet_cli_args",
@@ -2445,12 +2793,14 @@ __all__ = [
     "_build_upscaler_cli_spec",
     "_build_v0521_inference_flags",
     "_compute_pipeline_stage_sizes",
+    "_estimate_windows_ffmpeg_metadata_chars",
     "_format_lora_spec",
     "_has_audio_slice_suffix",
     "_infer_default_total_steps",
     "_is_resolved_ckpt_unpruned",
     "_normalize_extra_loras",
     "_normalize_shots_payload",
+    "_normalize_spectral_spec",
     "_parse_dial_entries",
     "_parse_refmod_entries",
     "_parse_window_blend",
@@ -2463,6 +2813,7 @@ __all__ = [
     "_resolve_nested_catalog_vae",
     "_resolve_quant_text_encoder_cli",
     "_validate_and_format_ref_list",
+    "_validate_and_resolve_spectral",
     "resolve_auto_checkpoint_and_lora",
     "resolve_dwd_adapter",
     "resolve_preview_cli_value",

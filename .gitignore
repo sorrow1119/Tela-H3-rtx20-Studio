@@ -44,3 +44,22 @@ __pycache__/
 *.webp
 .DS_Store
 Thumbs.db
+
+# RTX20 branch release bundle: only the known engine/runtime assets are publishable.
+!bin/
+!bin/tela.exe
+!bin/tela.dll
+!bin/qwen2-tokenizer/
+!bin/qwen2-tokenizer/**
+!assets/
+!assets/h3-act-scales.safetensors
+!assets/h3-image-act-scales.safetensors
+!assets/qwen3vl-act-scales.safetensors
+!assets/qwen2-tokenizer/
+!assets/qwen2-tokenizer/**
+!presets/
+!presets/*.txt
+!presets/recipes.json
+!licenses/
+!licenses/wawo-LICENSE-v0.5.26.txt
+!licenses/wawo-THIRD_PARTY_NOTICES-v0.5.26.txt
